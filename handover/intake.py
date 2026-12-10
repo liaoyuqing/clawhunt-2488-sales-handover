@@ -1,0 +1,187 @@
+"""Normalisation, validation and completeness of the move-in intake form."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+from .constants import (
+    REQUIRED_INTAKE_FIELDS,
+    SPECIAL_TERMS_NONE,
+)
+from .crypto import PhoneCipher
+from .errors import IntakeValidationError
+
+_ALLOWED_KEYS = set(REQUIRED_INTAKE_FIELDS)
+_CONTACT_KEYS = {"name", "title", "phone"}
+
+
+def _is_blank(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, dict)):
+        return not value
+    return False
+
+
+def compute_missing(intake: dict[str, Any] | None) -> list[str]:
+    """Return the mandatory fields that are still blank, in canonical order."""
+
+    stored = intake or {}
+    missing: list[str] = []
+    for name in REQUIRED_INTAKE_FIELDS:
+        value = stored.get(name)
+        if name == "on_site_contact":
+            if not isinstance(value, dict):
+                missing.append(name)
+                continue
+            has_name = not _is_blank(value.get("name"))
+            # A normalised contact keeps only the ciphertext, so either form counts.
+            has_phone = not _is_blank(value.get("phone")) or not _is_blank(
+                value.get("phone_ciphertext")
+            )
+            if not has_name or not has_phone:
+                missing.append(name)
+            continue
+        if _is_blank(value):
+            missing.append(name)
+    return missing
+
+
+def _require_int(name: str, value: Any, *, minimum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise IntakeValidationError(
+            f"{name} must be an integer", field=name, received=type(value).__name__
+        )
+    if value < minimum:
+        raise IntakeValidationError(
+            f"{name} must be >= {minimum}", field=name, minimum=minimum
+        )
+    return value
+
+
+def _normalise_contact(
+    value: Any, cipher: PhoneCipher, previous: dict[str, Any] | None
+) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise IntakeValidationError("on_site_contact must be an object", field="on_site_contact")
+    unknown = set(value) - _CONTACT_KEYS
+    if unknown:
+        raise IntakeValidationError(
+            "on_site_contact has unknown keys",
+            field="on_site_contact",
+            unknown=sorted(unknown),
+        )
+    name = value.get("name")
+    if _is_blank(name):
+        raise IntakeValidationError(
+            "on_site_contact.name is required", field="on_site_contact.name"
+        )
+    title = value.get("title") or (previous or {}).get("title") or ""
+    phone = value.get("phone")
+    if _is_blank(phone):
+        if not _is_blank((previous or {}).get("phone_ciphertext")):
+            phone_ciphertext = previous["phone_ciphertext"]
+        else:
+            raise IntakeValidationError(
+                "on_site_contact.phone is required", field="on_site_contact.phone"
+            )
+    else:
+        if not isinstance(phone, str) or len("".join(ch for ch in phone if ch.isdigit())) < 5:
+            raise IntakeValidationError(
+                "on_site_contact.phone is not a usable number",
+                field="on_site_contact.phone",
+            )
+        phone_ciphertext = cipher.encrypt(phone)
+    return {
+        "name": str(name).strip(),
+        "title": str(title).strip(),
+        "phone_ciphertext": phone_ciphertext,
+    }
+
+
+def normalise_intake(
+    submitted: dict[str, Any] | None,
+    cipher: PhoneCipher,
+    *,
+    previous: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate a submission and return the storable (phone-encrypted) form.
+
+    ``previous`` lets a partial submission fill the remaining gaps: keys that
+    are absent keep their stored value, so the advisor can send only what is
+    still missing. Unknown keys are rejected rather than silently dropped.
+    """
+
+    if submitted is None:
+        return dict(previous or {})
+    if not isinstance(submitted, dict):
+        raise IntakeValidationError("intake must be an object", field="intake")
+    unknown = set(submitted) - _ALLOWED_KEYS
+    if unknown:
+        raise IntakeValidationError(
+            "intake has unknown keys", unknown=sorted(unknown)
+        )
+
+    stored: dict[str, Any] = dict(previous or {})
+
+    if "move_in_date" in submitted:
+        raw_date = submitted["move_in_date"]
+        if _is_blank(raw_date):
+            stored.pop("move_in_date", None)
+        else:
+            if not isinstance(raw_date, str):
+                raise IntakeValidationError(
+                    "move_in_date must be an ISO date string (YYYY-MM-DD)",
+                    field="move_in_date",
+                )
+            try:
+                stored["move_in_date"] = date.fromisoformat(raw_date.strip()).isoformat()
+            except ValueError as exc:
+                raise IntakeValidationError(
+                    "move_in_date must be an ISO date string (YYYY-MM-DD)",
+                    field="move_in_date",
+                ) from exc
+
+    if "on_site_contact" in submitted:
+        if _is_blank(submitted["on_site_contact"]):
+            stored.pop("on_site_contact", None)
+        else:
+            stored["on_site_contact"] = _normalise_contact(
+                submitted["on_site_contact"], cipher, stored.get("on_site_contact")
+            )
+
+    if "headcount" in submitted:
+        if _is_blank(submitted["headcount"]):
+            stored.pop("headcount", None)
+        else:
+            stored["headcount"] = _require_int(
+                "headcount", submitted["headcount"], minimum=1
+            )
+
+    if "access_card_count" in submitted:
+        if _is_blank(submitted["access_card_count"]):
+            stored.pop("access_card_count", None)
+        else:
+            stored["access_card_count"] = _require_int(
+                "access_card_count", submitted["access_card_count"], minimum=0
+            )
+
+    if "special_terms" in submitted:
+        terms = submitted["special_terms"]
+        if _is_blank(terms):
+            stored.pop("special_terms", None)
+        else:
+            if not isinstance(terms, str):
+                raise IntakeValidationError(
+                    "special_terms must be a string, use 无 when there is none",
+                    field="special_terms",
+                )
+            stored["special_terms"] = terms.strip()
+
+    # "无" is a real answer, so it must never be treated as blank by storage.
+    if stored.get("special_terms") == SPECIAL_TERMS_NONE:
+        stored["special_terms"] = SPECIAL_TERMS_NONE
+    return stored

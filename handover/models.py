@@ -1,0 +1,172 @@
+"""ORM model for the signed-contract handover and its audit children."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from .constants import (
+    ALL_CRM_STATUSES,
+    ALL_STATUSES,
+    CRM_PENDING,
+    STATUS_PENDING_CLAIM,
+)
+
+
+class Base(DeclarativeBase):
+    """Declarative base shared by the models and Alembic."""
+
+
+class OrgScopedMixin:
+    """Columns every business table in this workspace carries."""
+
+    org_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    site_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SalesHandover(OrgScopedMixin, Base):
+    """One row per signed contract; ``contract_id`` is unique."""
+
+    __tablename__ = "sales_handovers"
+    __table_args__ = (
+        UniqueConstraint("contract_id", name="uq_sales_handovers_contract_id"),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in ALL_STATUSES) + ")",
+            name="ck_sales_handovers_status",
+        ),
+        CheckConstraint(
+            "crm_sync_status IN ("
+            + ", ".join(f"'{s}'" for s in ALL_CRM_STATUSES)
+            + ")",
+            name="ck_sales_handovers_crm_sync_status",
+        ),
+        CheckConstraint(
+            "status <> 'claimed' OR claimed_by IS NOT NULL",
+            name="ck_sales_handovers_claimed_requires_actor",
+        ),
+        Index("ix_sales_handovers_org_status", "org_id", "status"),
+        Index("ix_sales_handovers_site_status", "site_id", "status"),
+        Index("ix_sales_handovers_sales_rep", "sales_rep_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    contract_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    lead_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    sales_rep_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default=STATUS_PENDING_CLAIM
+    )
+    package: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default="{}"
+    )
+    missing_fields: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default="[]"
+    )
+    intake: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    target_member_manager_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), nullable=True
+    )
+    claimed_by: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    return_reason: Mapped[str | None] = mapped_column(Text)
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancel_reason: Mapped[str | None] = mapped_column(Text)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_event_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    crm_sync_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=CRM_PENDING
+    )
+    crm_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    crm_sync_error: Mapped[str | None] = mapped_column(Text)
+
+    @property
+    def is_complete(self) -> bool:
+        """A handover counts as handed over only once a member manager claims it."""
+
+        return self.status == "claimed"
+
+
+class HandoverEvent(Base):
+    """Inbox of consumed events, unique per ``event_id`` (second idempotency layer)."""
+
+    __tablename__ = "sales_handover_events"
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_sales_handover_events_event_id"),
+        Index("ix_sales_handover_events_contract", "contract_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    event_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    contract_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    handover_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default="{}"
+    )
+
+
+class HandoverNotification(Base):
+    """Stub outbound notification ledger (advisor / member-manager group)."""
+
+    __tablename__ = "sales_handover_notifications"
+    __table_args__ = (
+        Index("ix_sales_handover_notifications_handover", "handover_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    site_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    handover_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    audience: Mapped[str] = mapped_column(String(32), nullable=False)
+    template: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default="{}"
+    )
+    channel: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="stub"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="stubbed"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

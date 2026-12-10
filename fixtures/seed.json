@@ -1,0 +1,73 @@
+{
+  "companies": {
+    "33333333-3333-4333-8333-333333333331": {
+      "company_name": "示例智造（虚构）有限公司",
+      "unified_social_credit_code": "91310000MA1FL0X01X",
+      "industry": "智能制造",
+      "employee_scale": "100-199人"
+    },
+    "33333333-3333-4333-8333-333333333332": {
+      "company_name": "示例数科（虚构）有限公司",
+      "unified_social_credit_code": "91310000MA1FL0X02X",
+      "industry": "软件与信息服务",
+      "employee_scale": "50-99人"
+    }
+  },
+  "contacts": {
+    "33333333-3333-4333-8333-333333333331": [
+      {"name": "陈晓帆", "title": "行政经理", "phone": "13900001001"},
+      {"name": "周则言", "title": "创始人", "phone": "13900001002"}
+    ],
+    "33333333-3333-4333-8333-333333333332": [
+      {"name": "林可欣", "title": "运营总监", "phone": "13900002001"}
+    ]
+  },
+  "contracts": {
+    "44444444-4444-4444-8444-444444444441": {
+      "contract_no": "HT-2027-0041",
+      "spaces": [
+        {"unit_code": "B3-1201", "workstations": 24},
+        {"unit_code": "B3-1202", "workstations": 12}
+      ],
+      "start_date": "2027-01-01",
+      "end_date": "2029-12-31",
+      "payment_cycle": "quarterly",
+      "rent_free_days": 30,
+      "signed_at": "2026-12-01T02:30:00+00:00",
+      "floor_price_cents": 420000,
+      "discount_rate": 0.08,
+      "rebate_rate": 0.02
+    },
+    "44444444-4444-4444-8444-444444444442": {
+      "contract_no": "HT-2027-0042",
+      "spaces": [{"unit_code": "A1-0803", "workstations": 10}],
+      "start_date": "2027-02-01",
+      "end_date": "2028-01-31",
+      "payment_cycle": "monthly",
+      "rent_free_days": 15,
+      "signed_at": "2026-12-02T06:00:00+00:00",
+      "floor_price_cents": 360000,
+      "discount_rate": 0.05,
+      "rebate_rate": 0.01
+    }
+  },
+  "visits": {
+    "33333333-3333-4333-8333-333333333331": [
+      {"visit_at": "2026-11-12T06:00:00+00:00", "intent_level": "B", "concern_tags": ["停车位不足"]},
+      {"visit_at": "2026-11-25T07:30:00+00:00", "intent_level": "A", "concern_tags": ["交付周期紧"]}
+    ],
+    "33333333-3333-4333-8333-333333333332": [
+      {"visit_at": "2026-11-20T03:00:00+00:00", "intent_level": "C", "concern_tags": ["预算审批链长"]}
+    ]
+  },
+  "notes": {
+    "33333333-3333-4333-8333-333333333331": {
+      "text": "客户希望入驻前完成门禁卡与停车位登记，前台需预留两个访客名额。",
+      "updated_at": "2026-11-28T01:00:00+00:00"
+    },
+    "33333333-3333-4333-8333-333333333332": {
+      "text": "客户关注独立会议室数量，需在入驻前确认排期。",
+      "updated_at": "2026-11-29T02:00:00+00:00"
+    }
+  }
+}

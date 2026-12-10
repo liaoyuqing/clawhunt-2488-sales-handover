@@ -1,0 +1,87 @@
+"""Enumerations and the mandatory intake-field contract."""
+
+from __future__ import annotations
+
+from typing import Final
+
+SCHEMA_VERSION: Final = "1.0"
+
+# Handover lifecycle. ``claimed`` is the only status that means the handover
+# itself is complete; generating a handover never completes it.
+STATUS_PENDING_CLAIM: Final = "pending_claim"
+STATUS_RETURNED_FOR_INFO: Final = "returned_for_info"
+STATUS_CLAIMED: Final = "claimed"
+STATUS_CANCELLED: Final = "cancelled"
+
+ALL_STATUSES: Final = (
+    STATUS_PENDING_CLAIM,
+    STATUS_RETURNED_FOR_INFO,
+    STATUS_CLAIMED,
+    STATUS_CANCELLED,
+)
+
+CRM_PENDING: Final = "pending"
+CRM_SYNCED: Final = "synced"
+CRM_FAILED: Final = "failed"
+ALL_CRM_STATUSES: Final = (CRM_PENDING, CRM_SYNCED, CRM_FAILED)
+
+# Event types consumed from the sales stream.
+EVENT_CONTRACT_SIGNED: Final = "sales.contract_signed"
+EVENT_CONTRACT_VOIDED: Final = "sales.contract_voided"
+EVENT_CONTRACT_CANCELLED_ALIAS: Final = "sales.contract_cancelled"
+VOID_EVENT_TYPES: Final = (EVENT_CONTRACT_VOIDED, EVENT_CONTRACT_CANCELLED_ALIAS)
+
+# Mandatory move-in fields. Order matters: ``missing_fields`` is reported in
+# this canonical order so that the same input always produces the same list.
+REQUIRED_INTAKE_FIELDS: Final = (
+    "move_in_date",
+    "on_site_contact",
+    "headcount",
+    "access_card_count",
+    "special_terms",
+)
+
+INTAKE_FIELD_LABELS: Final[dict[str, str]] = {
+    "move_in_date": "计划入驻日期",
+    "on_site_contact": "现场对接人",
+    "headcount": "入驻人数",
+    "access_card_count": "门禁卡数量",
+    "special_terms": "特殊约定",
+}
+
+# "无" is a legitimate answer for special terms, an empty value is not.
+SPECIAL_TERMS_NONE: Final = "无"
+
+PAYMENT_CYCLES: Final = ("monthly", "quarterly", "semiannual", "annual")
+
+# Commercial terms that must never appear in a package (bottom price,
+# concession rate). Checked as substrings against every key and string value.
+FORBIDDEN_COMMERCIAL_KEYS: Final = (
+    "floor_price",
+    "base_price",
+    "bottom_price",
+    "discount",
+    "rebate",
+    "commission_rate",
+    "net_rate",
+    "底价",
+    "让利",
+    "返点",
+    "折扣",
+)
+
+# Fields copied verbatim from the contract source into the package summary.
+CONTRACT_SUMMARY_KEYS: Final = (
+    "contract_no",
+    "start_date",
+    "end_date",
+    "payment_cycle",
+    "rent_free_days",
+)
+
+NOTIFICATION_AUDIENCE_ADVISOR: Final = "sales_rep"
+NOTIFICATION_AUDIENCE_MANAGER_GROUP: Final = "member_manager_group"
+
+NOTIFICATION_HANDOVER_CREATED: Final = "handover.created"
+NOTIFICATION_MISSING_FIELDS: Final = "handover.missing_fields"
+NOTIFICATION_HANDOVER_READY: Final = "handover.ready_to_claim"

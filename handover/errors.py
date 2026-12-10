@@ -1,0 +1,57 @@
+"""Domain errors mapped to HTTP responses by the API layer."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+class HandoverError(Exception):
+    """Base class for handover domain errors."""
+
+    status_code = 400
+    code = "handover_error"
+
+    def __init__(self, message: str, **details: Any) -> None:
+        super().__init__(message)
+        self.message = message
+        self.details = details
+
+
+class NotFoundError(HandoverError):
+    status_code = 404
+    code = "not_found"
+
+
+class ForbiddenError(HandoverError):
+    status_code = 403
+    code = "forbidden"
+
+
+class UnauthenticatedError(HandoverError):
+    status_code = 401
+    code = "unauthenticated"
+
+
+class InvalidTransition(HandoverError):
+    status_code = 409
+    code = "invalid_transition"
+
+
+class HandoverIncomplete(HandoverError):
+    status_code = 409
+    code = "handover_incomplete"
+
+
+class IntakeValidationError(HandoverError):
+    status_code = 422
+    code = "intake_invalid"
+
+
+class PackageRedactionError(HandoverError):
+    status_code = 500
+    code = "package_redaction_failed"
+
+
+class CrmSyncError(HandoverError):
+    status_code = 502
+    code = "crm_sync_failed"

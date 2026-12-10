@@ -1,0 +1,106 @@
+# 入驻资料包字段说明（`sales_handovers.package`）
+
+资料包是签约瞬间的**只读快照**，随交接单一起生成、随补充表单增量刷新。
+它面向会员经理与现场运营，因此只承载“把客户接进来”所需的信息，不承载任何
+价格与让利条款。
+
+## 1. 顶层结构
+
+| 字段 | 类型 | 来源 | 说明 |
+| --- | --- | --- | --- |
+| `schema_version` | string | 代码常量 | 当前 `1.0`，字段增删时递增 |
+| `contract_id` | UUID | 事件 payload | 合同主键，同时是交接单的唯一键 |
+| `lead_id` | UUID | 事件 payload | 客户线索主键 |
+| `site_id` | UUID | 事件 payload | 空间站点主键，决定会员经理的可见范围 |
+| `sales_rep_id` | UUID | 事件 payload | 招商顾问，缺项通知的接收人 |
+| `signed_at` | ISO8601 | 事件 `occurred_at` | 签约时间，缺失时取消费时刻 |
+| `company` | object | 企业读模型 | 见 §2，源数据缺失时为 `null` 并记 `source_warnings` |
+| `contacts` | array | 联系人读模型 | 见 §3，手机号只存密文 |
+| `contract_summary` | object | 合同读模型白名单 | 见 §4，**不含底价与让利率** |
+| `visits` | object | 到访读模型 | 见 §5，取最近一次意向等级 |
+| `advisor_note` | object | 顾问备注读模型 | 见 §6，无备注时为 `null` |
+| `intake` | object | 事件 payload / 补充表单 | 见 §7，入驻必填项 |
+| `generated_at` | ISO8601 | 生成时刻 | 快照时间，作废后保持不变以保留审计线索 |
+| `source_warnings` | array | 装配过程 | 读模型缺口，如 `company_not_found`、`contract_not_found` |
+| `completeness` | object | 计算 | `{"missing_fields": [...], "intake_complete": bool}`，与表字段同源；`intake_complete` 只表示表单已齐，不代表交接完成 |
+
+## 2. `company`（企业信息）
+
+| 字段 | 说明 |
+| --- | --- |
+| `company_name` | 企业名称 |
+| `unified_social_credit_code` | 统一社会信用代码 |
+| `industry` | 行业 |
+| `employee_scale` | 人员规模区间 |
+
+## 3. `contacts[]`（联系人）
+
+| 字段 | 说明 |
+| --- | --- |
+| `name` | 姓名 |
+| `title` | 职务 |
+| `phone_ciphertext` | `v1:` 前缀的 Fernet 密文；**不存明文**，读取明文走 `/contacts/{index}/phone` |
+
+手机号密钥来自 `HANDOVER_PHONE_KEY`，轮换时用前缀区分新旧密文；换钥后旧密文
+无法解密，需离线重加密。
+
+## 4. `contract_summary`（合同摘要，白名单）
+
+| 字段 | 说明 |
+| --- | --- |
+| `contract_no` | 合同编号 |
+| `spaces[]` | 空间单元清单，每项 `{"unit_code", "workstations"}` |
+| `start_date` / `end_date` | 租赁起止日期（`YYYY-MM-DD`） |
+| `payment_cycle` | 付款周期：`monthly` / `quarterly` / `semiannual` / `annual` |
+| `rent_free_days` | 免租天数 |
+
+**不在包内**：底价（`floor_price_cents` / `base_price`）、让利率
+（`discount_rate`）、返点率（`rebate_rate`）、佣金率（`commission_rate`）等
+任何商业条款。合同读模型可以新增这类字段，白名单保证它们不会自动流入；
+装配完成后还有整包黑名单扫描兜底，命中即失败而不是静默泄漏。
+
+## 5. `visits`（到访意向）
+
+| 字段 | 说明 |
+| --- | --- |
+| `latest_intent_level` | 最近一次到访的意向等级（`A`/`B`/`C`） |
+| `intent_levels` | 按时间排序的全部意向等级 |
+| `concern_tags` | 去重后的顾虑标签 |
+| `visit_count` | 到访次数 |
+| `last_visit_at` | 最近到访时间 |
+
+## 6. `advisor_note`（顾问备注）
+
+| 字段 | 说明 |
+| --- | --- |
+| `text` | 顾问填写的自由文本 |
+| `updated_at` | 备注更新时间 |
+
+## 7. `intake`（入驻必填项）
+
+| 字段 | 类型 | 规则 |
+| --- | --- | --- |
+| `move_in_date` | `YYYY-MM-DD` | 计划入驻日期，缺失即计入 `missing_fields` |
+| `on_site_contact` | object | `{"name", "title", "phone_ciphertext"}`；`name` 与手机号二者缺一不可 |
+| `headcount` | int ≥ 1 | 入驻人数 |
+| `access_card_count` | int ≥ 0 | 门禁卡数量 |
+| `special_terms` | string | 特殊约定；**没有也必须填“无”**，空白视为缺失 |
+
+规范化顺序固定为 `move_in_date → on_site_contact → headcount →
+access_card_count → special_terms`，同一输入永远得到同一 `missing_fields`
+顺序，便于前端逐项定位。补充表单是增量语义：只传要改的键，未传的键保留原值；
+传入空白值表示清空该项并重新计入缺失。
+
+## 8. 与表字段的关系
+
+| 表字段 | 说明 |
+| --- | --- |
+| `missing_fields` | 与 `package.completeness.missing_fields` 同源，认领前必须为空 |
+| `status` | `pending_claim` / `returned_for_info` / `claimed` / `cancelled` |
+| `is_complete` | 仅 `claimed` 为真：生成资料包不等于完成交接 |
+| `crm_sync_status` | `pending` / `synced` / `failed`，失败只记录不阻断交接 |
+
+## 9. 版本与兼容
+
+新增字段一律追加，不删除、不改名；破坏性调整提升 `schema_version` 并在
+发布说明中列出迁移步骤。消费方应按 `schema_version` 做兼容判断，忽略未知字段。

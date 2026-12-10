@@ -1,0 +1,10 @@
+[project]
+name = "sales-handover"
+version = "1.0.0"
+description = "Signed-contract handover model, event consumer and package assembly (synthetic fixture)"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = ["ignore::DeprecationWarning"]

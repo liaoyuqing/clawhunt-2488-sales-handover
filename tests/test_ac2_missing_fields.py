@@ -1,0 +1,164 @@
+"""AC2: a handover missing the move-in date reports it in missing_fields."""
+
+from __future__ import annotations
+
+from helpers import (
+    COMPLETE_INTAKE,
+    MANAGER_A,
+    create_handover,
+    headers,
+    post_event,
+    signed_event,
+)
+
+REQUIRED = [
+    "move_in_date",
+    "on_site_contact",
+    "headcount",
+    "access_card_count",
+    "special_terms",
+]
+
+
+def fetch(client, handover_id):
+    response = client.get(f"/api/v1/handovers/{handover_id}", headers=headers())
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_signed_event_without_intake_lists_every_required_field(client):
+    handover_id = create_handover(client)
+    body = fetch(client, handover_id)
+
+    assert body["missing_fields"] == REQUIRED
+    assert body["is_complete"] is False
+    assert body["status"] == "pending_claim"
+
+
+def test_only_the_move_in_date_can_be_missing(client):
+    intake = dict(COMPLETE_INTAKE)
+    intake.pop("move_in_date")
+    handover_id = create_handover(client, intake=intake)
+
+    body = fetch(client, handover_id)
+    assert body["missing_fields"] == ["move_in_date"]
+    assert body["is_complete"] is False
+    assert body["package"]["completeness"] == {
+        "missing_fields": ["move_in_date"],
+        "intake_complete": False,
+    }
+
+
+def test_supplementary_form_can_fill_only_the_gap(client):
+    intake = dict(COMPLETE_INTAKE)
+    intake.pop("move_in_date")
+    handover_id = create_handover(client, intake=intake)
+
+    response = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json={"move_in_date": "2027-01-05"},
+        headers=headers(),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["missing_fields"] == []
+    # a filled form is ready to claim, not handed over yet
+    assert body["is_complete"] is False
+    assert body["status"] == "pending_claim"
+    # the untouched fields survive the patch
+    assert body["intake"]["headcount"] == 36
+    assert body["intake"]["on_site_contact"]["name"] == "陈晓帆"
+
+
+def test_missing_move_in_date_blocks_the_claim(client):
+    intake = dict(COMPLETE_INTAKE)
+    intake.pop("move_in_date")
+    handover_id = create_handover(client, intake=intake)
+
+    response = client.post(
+        f"/api/v1/handovers/{handover_id}/claim",
+        json={},
+        headers=headers(MANAGER_A, "member_manager"),
+    )
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["code"] == "handover_incomplete"
+    assert "move_in_date" in error["details"]["missing_fields"]
+
+
+def test_returned_handover_reopens_once_the_gap_is_filled(client):
+    handover_id = create_handover(client)
+
+    returned = client.post(
+        f"/api/v1/handovers/{handover_id}/return",
+        json={"reason": "请补充计划入驻日期与门禁卡数量"},
+        headers=headers(MANAGER_A, "member_manager"),
+    )
+    assert returned.status_code == 200, returned.text
+    assert returned.json()["status"] == "returned_for_info"
+    assert returned.json()["missing_fields"] == REQUIRED
+
+    filled = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json=COMPLETE_INTAKE,
+        headers=headers(),
+    )
+    assert filled.status_code == 200, filled.text
+    body = filled.json()
+    assert body["status"] == "pending_claim"
+    assert body["missing_fields"] == []
+    assert body["return_reason"] is not None
+
+
+def test_blank_strings_count_as_missing(client):
+    intake = dict(COMPLETE_INTAKE)
+    intake["move_in_date"] = "   "
+    intake["special_terms"] = "无"
+    handover_id = create_handover(client, intake=intake)
+
+    body = fetch(client, handover_id)
+    assert body["missing_fields"] == ["move_in_date"]
+
+
+def test_special_terms_none_is_a_legitimate_answer(client):
+    handover_id = create_handover(client, intake=COMPLETE_INTAKE)
+    body = fetch(client, handover_id)
+    assert body["missing_fields"] == []
+    assert body["intake"]["special_terms"] == "无"
+
+
+def test_invalid_headcount_is_rejected(client):
+    handover_id = create_handover(client)
+    response = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json={"headcount": 0},
+        headers=headers(),
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "intake_invalid"
+
+
+def test_unknown_intake_key_is_rejected(client):
+    handover_id = create_handover(client)
+    response = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json={"parking_spots": 3},
+        headers=headers(),
+    )
+    assert response.status_code == 422, response.text
+    assert "parking_spots" in str(response.json())
+
+
+def test_events_can_arrive_with_a_partial_intake(client):
+    envelope = signed_event(intake={"headcount": 12})
+    response = post_event(client, envelope)
+    assert response.status_code == 201, response.text
+    handover_id = response.json()["handover_id"]
+
+    body = fetch(client, handover_id)
+    assert body["missing_fields"] == [
+        "move_in_date",
+        "on_site_contact",
+        "access_card_count",
+        "special_terms",
+    ]

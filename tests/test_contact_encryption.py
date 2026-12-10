@@ -1,0 +1,97 @@
+"""Contact phone numbers are stored encrypted and only decryptable server-side."""
+
+from __future__ import annotations
+
+import json
+import uuid
+
+import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy import select
+
+from helpers import COMPLETE_INTAKE, create_handover, headers
+from handover.crypto import PhoneCipher, PhoneDecryptionError
+from handover.models import SalesHandover
+
+PLAINTEXT = "13900001001"
+
+
+def test_contact_phone_is_ciphertext_in_the_package(client):
+    handover_id = create_handover(client)
+    package = client.get(
+        f"/api/v1/handovers/{handover_id}", headers=headers()
+    ).json()["package"]
+
+    contact = package["contacts"][0]
+    assert contact["name"] == "陈晓帆"
+    assert "phone" not in contact
+    assert contact["phone_ciphertext"].startswith("v1:")
+    assert PLAINTEXT not in json.dumps(package, ensure_ascii=False)
+
+
+def test_database_row_never_holds_the_plaintext(client, session):
+    create_handover(client)
+    row = session.execute(select(SalesHandover)).scalar_one()
+    stored = json.dumps(row.package, ensure_ascii=False)
+    assert PLAINTEXT not in stored
+    assert PLAINTEXT not in json.dumps(row.intake, ensure_ascii=False)
+
+
+def test_authorised_caller_can_read_the_phone_number(client):
+    handover_id = create_handover(client)
+    response = client.get(
+        f"/api/v1/handovers/{handover_id}/contacts/0/phone", headers=headers()
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["phone"] == PLAINTEXT
+    assert response.json()["handover_id"] == handover_id
+
+
+def test_out_of_range_contact_is_not_found(client):
+    handover_id = create_handover(client)
+    response = client.get(
+        f"/api/v1/handovers/{handover_id}/contacts/9/phone", headers=headers()
+    )
+    assert response.status_code == 404, response.text
+
+
+def test_a_different_key_cannot_decrypt_the_stored_number(client, session, settings):
+    create_handover(client)
+    row = session.execute(select(SalesHandover)).scalar_one()
+    ciphertext = row.package["contacts"][0]["phone_ciphertext"]
+
+    wrong = PhoneCipher(Fernet.generate_key().decode())
+    with pytest.raises(PhoneDecryptionError):
+        wrong.decrypt(ciphertext)
+
+    assert PhoneCipher(settings.phone_key).decrypt(ciphertext) == PLAINTEXT
+    with pytest.raises(PhoneDecryptionError):
+        PhoneCipher(settings.phone_key).decrypt("v2:not-a-token")
+
+
+def test_supplemented_contact_phone_is_encrypted_too(client, session):
+    handover_id = create_handover(client)
+    response = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json={
+            **{k: v for k, v in COMPLETE_INTAKE.items() if k != "on_site_contact"},
+            "on_site_contact": {
+                "name": "林可欣",
+                "title": "运营总监",
+                "phone": "13800009999",
+            },
+        },
+        headers=headers(),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["intake"]["on_site_contact"]["phone_ciphertext"].startswith("v1:")
+    assert "13800009999" not in json.dumps(body, ensure_ascii=False)
+
+    phone = client.get(
+        f"/api/v1/handovers/{handover_id}/contacts/0/phone", headers=headers()
+    )
+    # contacts come from the directory; the intake phone is the on-site contact
+    assert phone.json()["phone"] == PLAINTEXT
+    stored = session.get(SalesHandover, uuid.UUID(handover_id))
+    assert "13800009999" not in json.dumps(stored.intake, ensure_ascii=False)
