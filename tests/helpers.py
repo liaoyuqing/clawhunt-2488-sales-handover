@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import time
 import uuid
 from typing import Any
+
+from handover.signing import sign_body
 
 ORG = uuid.UUID("11111111-1111-4111-8111-111111111111")
 ORG_OTHER = uuid.UUID("11111111-1111-4111-8111-111111111119")
@@ -19,7 +23,10 @@ MANAGER_A = uuid.UUID("66666666-6666-4666-8666-666666666661")
 MANAGER_B = uuid.UUID("66666666-6666-4666-8666-666666666662")
 ADMIN = uuid.UUID("77777777-7777-4777-8777-777777777771")
 
-SERVICE_TOKEN = "test-event-token"
+# The event entry point is authenticated with an HMAC signature over the raw
+# body. The secret below is the test-only value of HANDOVER_EVENT_SIGNING_SECRET.
+SIGNING_SECRET = "test-event-signing-secret"
+REPLAY_WINDOW_SECONDS = 300
 
 COMPLETE_INTAKE: dict[str, Any] = {
     "move_in_date": "2027-01-05",
@@ -45,8 +52,33 @@ def headers(
     }
 
 
-def service_headers(token: str = SERVICE_TOKEN) -> dict[str, str]:
-    return {"X-Service-Token": token}
+def service_headers(
+    raw_body: bytes,
+    signing_key: str = SIGNING_SECRET,
+    timestamp: int | None = None,
+    signature: str | None = None,
+) -> dict[str, str]:
+    """Build the signed headers of an event ingestion call.
+
+    The signature covers the exact bytes that are sent, so the body must be
+    serialised once and the very same bytes are posted.
+    """
+
+    sent_at = int(time.time()) if timestamp is None else timestamp
+    digest = (
+        sign_body(signing_key, raw_body, sent_at) if signature is None else signature
+    )
+    return {
+        "X-Signature": digest,
+        "X-Timestamp": str(sent_at),
+        "Content-Type": "application/json",
+    }
+
+
+def event_body(envelope: dict[str, Any]) -> bytes:
+    """Serialise an event envelope exactly the way the client will send it."""
+
+    return json.dumps(envelope, ensure_ascii=False, sort_keys=True).encode("utf-8")
 
 
 def signed_event(
@@ -100,9 +132,18 @@ def void_event(
     }
 
 
-def post_event(client, envelope: dict[str, Any], token: str = SERVICE_TOKEN):
+def post_event(
+    client,
+    envelope: dict[str, Any],
+    signing_key: str = SIGNING_SECRET,
+    timestamp: int | None = None,
+    signature: str | None = None,
+):
+    body = event_body(envelope)
     return client.post(
-        "/api/v1/events", json=envelope, headers=service_headers(token)
+        "/api/v1/events",
+        content=body,
+        headers=service_headers(body, signing_key, timestamp, signature),
     )
 
 

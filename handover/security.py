@@ -1,19 +1,42 @@
-"""Identity and data scope, stubbed ahead of the S2-IAM ticket.
+"""Identity, request signing and data scope for the handover module.
 
-The real gateway injects ``X-Actor-Id`` / ``X-Actor-Role`` / ``X-Org-Id`` /
-``X-Site-Ids`` and signs the request; here the signature step is replaced by a
-shared-secret check. ``HANDOVER_IDENTITY_MODE=dev`` trusts the same headers
-without the secret and is refused when ``APP_ENV=production``.
+Two authentication layers are in play and they are independent:
+
+* **Event entry (service to service).** The producer signs the request with
+  the shared secret and sends the signature plus a timestamp:
+  ``X-Signature = hex(hmac_sha256(secret, x_timestamp + "." + raw_body))``.
+  The service verifies it in constant time (``hmac.compare_digest``) and only
+  accepts requests whose ``X-Timestamp`` is inside a +/-300 second window, so
+  a captured request cannot be replayed later.
+* **User identity.** In ``gateway`` mode the gateway signs the request and
+  this service verifies that signature before it trusts the injected
+  ``X-Actor-*`` headers. In ``dev`` mode the headers are trusted without a
+  secret; that mode is refused when ``APP_ENV=production``.
+
+Secrets are read from the environment only and are masked in every log line.
 """
 
 from __future__ import annotations
 
+import hmac
+import logging
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
 from .config import Settings
 from .errors import ForbiddenError, UnauthenticatedError
+from .logging_utils import mask_secret
+from .signing import (
+    REPLAY_WINDOW_SECONDS,
+    SIGNATURE_HEADER,
+    TIMESTAMP_HEADER,
+    parse_timestamp,
+    sign_body,
+)
+
+logger = logging.getLogger("handover.security")
 
 ROLE_SALES_REP = "sales_rep"
 ROLE_MEMBER_MANAGER = "member_manager"
@@ -24,7 +47,6 @@ HEADER_ACTOR = "x-actor-id"
 HEADER_ROLE = "x-actor-role"
 HEADER_ORG = "x-org-id"
 HEADER_SITES = "x-site-ids"
-HEADER_GATEWAY_TOKEN = "x-gateway-token"
 
 
 @dataclass(frozen=True)
@@ -38,6 +60,59 @@ class Actor:
     @property
     def is_admin(self) -> bool:
         return self.role == ROLE_SALES_ADMIN
+
+
+def verify_request_signature(
+    *,
+    secret: str,
+    raw_body: bytes,
+    signature: str | None,
+    timestamp: str | None,
+    scope: str,
+    now: int | None = None,
+    window_seconds: int = REPLAY_WINDOW_SECONDS,
+) -> str:
+    """Verify the HMAC signature and the freshness window of one request.
+
+    Returns the expected signature so the caller can record it and detect an
+    exact replay later. Every failure raises ``UnauthenticatedError`` (HTTP
+    401): a missing signature, a timestamp outside the window, or a signature
+    that does not match the body.
+    """
+
+    if not secret:
+        raise UnauthenticatedError(f"{scope} signing secret is not configured")
+    supplied = (signature or "").strip()
+    if not supplied:
+        logger.warning("%s rejected: the %s header is missing", scope, SIGNATURE_HEADER)
+        raise UnauthenticatedError(
+            "X-Signature header is missing", field="x-signature"
+        )
+    sent_at = parse_timestamp(timestamp)
+    current = int(now if now is not None else time.time())
+    drift = abs(current - sent_at)
+    if drift > window_seconds:
+        logger.warning(
+            "%s rejected: the %s header is %s seconds outside the %s second window",
+            scope,
+            TIMESTAMP_HEADER,
+            drift,
+            window_seconds,
+        )
+        raise UnauthenticatedError(
+            "X-Timestamp is outside the accepted window", field="x-timestamp"
+        )
+    expected = sign_body(secret, raw_body, sent_at)
+    if not hmac.compare_digest(expected, supplied.lower()):
+        logger.warning(
+            "%s rejected: the %s header does not match the body (supplied %s)",
+            scope,
+            SIGNATURE_HEADER,
+            mask_secret(supplied),
+        )
+        raise UnauthenticatedError("X-Signature does not match the request body")
+    logger.info("%s accepted: %s=%s", scope, SIGNATURE_HEADER, mask_secret(supplied))
+    return expected
 
 
 def _uuid(value: str | None, field: str) -> uuid.UUID:
@@ -65,20 +140,13 @@ def _sites(raw: str | None) -> frozenset[uuid.UUID]:
 
 
 def actor_from_headers(settings: Settings, headers: Mapping[str, str]) -> Actor:
-    """Build the caller identity, or fail closed."""
+    """Build the caller identity from the headers injected by the gateway.
 
-    if settings.identity_mode == "gateway":
-        if not settings.gateway_token:
-            raise UnauthenticatedError(
-                "gateway mode requires HANDOVER_GATEWAY_TOKEN to be configured"
-            )
-        supplied = headers.get(HEADER_GATEWAY_TOKEN, "")
-        if supplied != settings.gateway_token:
-            raise UnauthenticatedError("gateway token mismatch")
-        via = "gateway"
-    else:
-        via = "dev"
+    The caller must have passed the signature check first; this function only
+    reads the identity headers and fails closed on anything unexpected.
+    """
 
+    via = settings.identity_mode
     role = (headers.get(HEADER_ROLE) or "").strip()
     if role not in ALL_ROLES:
         raise UnauthenticatedError(

@@ -24,8 +24,9 @@ TEST_DATABASE_URL = (
 
 os.environ["APP_ENV"] = "test"
 os.environ["HANDOVER_IDENTITY_MODE"] = "dev"
-os.environ["HANDOVER_GATEWAY_TOKEN"] = "test-gateway-token"
-os.environ["HANDOVER_EVENT_TOKEN"] = "test-event-token"
+os.environ["HANDOVER_GATEWAY_TOKEN"] = "test-gateway-signing-secret"
+os.environ["HANDOVER_EVENT_SIGNING_SECRET"] = "test-event-signing-secret"
+os.environ["HANDOVER_REPLAY_WINDOW_SECONDS"] = "300"
 os.environ["HANDOVER_CRM_STUB_MODE"] = "ok"
 os.environ["HANDOVER_PHONE_KEY"] = os.environ.get("HANDOVER_PHONE_KEY") or Fernet.generate_key().decode()
 if TEST_DATABASE_URL:

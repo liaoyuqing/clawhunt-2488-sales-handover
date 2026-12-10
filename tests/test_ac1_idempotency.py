@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -28,7 +29,11 @@ def test_same_event_delivered_twice_creates_one_handover(client, session):
     assert first.json()["created"] is True
     handover_id = first.json()["handover_id"]
 
-    second = post_event(client, envelope)
+    # A redelivery that was signed afresh is not a verbatim replay: it is
+    # absorbed by the event id idempotency and answered with the original
+    # outcome. A verbatim replay of the very same signed request is refused
+    # with 409 (see tests/test_security_scope.py).
+    second = post_event(client, envelope, timestamp=int(time.time()) + 1)
     assert second.status_code == 200, second.text
     body = second.json()
     assert body["created"] is False

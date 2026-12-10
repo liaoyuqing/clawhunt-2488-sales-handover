@@ -32,6 +32,13 @@ class UnauthenticatedError(HandoverError):
     code = "unauthenticated"
 
 
+class ReplayedEventError(HandoverError):
+    """The very same signed request was already processed."""
+
+    status_code = 409
+    code = "replayed_event"
+
+
 class InvalidTransition(HandoverError):
     status_code = 409
     code = "invalid_transition"

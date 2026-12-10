@@ -2,17 +2,25 @@
 
 Usage:
     set SMOKE_BASE_URL (scheme + host + port of the running app)
-    set SMOKE_SERVICE_TOKEN (HANDOVER_EVENT_TOKEN of that process)
+    set SMOKE_SIGNING_SECRET (HANDOVER_EVENT_SIGNING_SECRET of that process)
     python scripts/smoke.py
 
-The script prints paths and status codes only; the base URL is never echoed so
-the transcript is safe to commit.
+Every event call is signed with the shared secret:
+
+    X-Signature = hex(hmac_sha256(secret, x_timestamp + "." + raw_body))
+
+The script prints paths and status codes only, so the base URL and the secret
+are never echoed and the transcript stays safe to commit.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import os
 import sys
+import time
 import uuid
 
 import httpx
@@ -20,7 +28,7 @@ import httpx
 BASE = os.environ.get("SMOKE_BASE_URL", "").rstrip("/")
 SCHEME = BASE.split("://", 1)[0] if "://" in BASE else ""
 HOST = BASE.split("://", 1)[-1]
-SERVICE_TOKEN = os.environ.get("SMOKE_SERVICE_TOKEN", "")
+SIGNING_SECRET = os.environ.get("SMOKE_SIGNING_SECRET", "")
 
 ORG = uuid.UUID("11111111-1111-4111-8111-111111111111")
 SITE = uuid.UUID("22222222-2222-4222-8222-222222222222")
@@ -43,6 +51,21 @@ MANAGER_HEADERS = {
 }
 
 
+def signed_headers(body: bytes, timestamp: int | None = None) -> dict[str, str]:
+    """Sign the timestamp and the raw body with the shared secret."""
+
+    sent_at = int(time.time()) if timestamp is None else timestamp
+    material = f"{sent_at}.".encode("utf-8") + body
+    digest = hmac.new(
+        SIGNING_SECRET.encode("utf-8"), material, hashlib.sha256
+    ).hexdigest()
+    return {
+        "X-Signature": digest,
+        "X-Timestamp": str(sent_at),
+        "Content-Type": "application/json",
+    }
+
+
 def step(name: str, response: httpx.Response) -> dict:
     print(f"[{response.status_code}] {name}")
     body = response.json()
@@ -51,11 +74,10 @@ def step(name: str, response: httpx.Response) -> dict:
 
 
 def main() -> int:
-    if not BASE or not SERVICE_TOKEN:
-        print("SMOKE_BASE_URL and SMOKE_SERVICE_TOKEN are required")
+    if not BASE or not SIGNING_SECRET:
+        print("SMOKE_BASE_URL and SMOKE_SIGNING_SECRET are required")
         return 2
 
-    headers = {"X-Service-Token": SERVICE_TOKEN}
     event_id = uuid.uuid4()
     envelope = {
         "id": str(event_id),
@@ -81,13 +103,36 @@ def main() -> int:
         },
     }
 
+    body = json.dumps(envelope, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    headers = signed_headers(body)
+
     with httpx.Client(timeout=20) as client:
-        first = step("POST /api/v1/events (signed)", client.post(f"{BASE}/api/v1/events", json=envelope, headers=headers))
+        first = step(
+            "POST /api/v1/events (signed)",
+            client.post(f"{BASE}/api/v1/events", content=body, headers=headers),
+        )
         assert first["created"] is True and first["outcome"] == "created"
         handover_id = first["handover_id"]
 
-        again = step("POST /api/v1/events (replay)", client.post(f"{BASE}/api/v1/events", json=envelope, headers=headers))
+        # the very same signed request is refused as a replay
+        replayed = client.post(f"{BASE}/api/v1/events", content=body, headers=headers)
+        assert replayed.status_code == 409, replayed.text
+        step("POST /api/v1/events (replay of the same signature)", replayed)
+
+        # The same event id signed again with a new timestamp is not a
+        # replay: the signature binds the timestamp, so a new timestamp gives a
+        # new signature and the database level idempotency absorbs the
+        # redelivery.
+        again = step(
+            "POST /api/v1/events (same event id, freshly signed)",
+            client.post(
+                f"{BASE}/api/v1/events",
+                content=body,
+                headers=signed_headers(body, timestamp=int(time.time()) + 1),
+            ),
+        )
         assert again["handover_id"] == handover_id and again["created"] is False
+        assert again["outcome"].startswith("duplicate_event:")
 
         detail = step("GET /api/v1/handovers/{id}", client.get(f"{BASE}/api/v1/handovers/{handover_id}", headers=ADMIN_HEADERS))
         assert detail["missing_fields"] == []
@@ -100,16 +145,24 @@ def main() -> int:
         listing = step("GET /api/v1/handovers?status=claimed", client.get(f"{BASE}/api/v1/handovers?status=claimed", headers=ADMIN_HEADERS))
         assert listing["total"] >= 1
 
-        voided = step("POST /api/v1/events (contract_voided)", client.post(
-            f"{BASE}/api/v1/events",
-            json={
+        void_body = json.dumps(
+            {
                 "id": str(uuid.uuid4()),
                 "type": "sales.contract_voided",
                 "org_id": str(ORG),
                 "payload": {"contract_id": str(CONTRACT), "reason": "客户撤销签署"},
             },
-            headers=headers,
-        ))
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode("utf-8")
+        voided = step(
+            "POST /api/v1/events (contract_voided)",
+            client.post(
+                f"{BASE}/api/v1/events",
+                content=void_body,
+                headers=signed_headers(void_body),
+            ),
+        )
         assert voided["outcome"] == "cancelled"
 
     print("SMOKE OK")

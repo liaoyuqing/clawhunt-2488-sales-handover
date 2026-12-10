@@ -32,7 +32,8 @@ class Settings:
     app_env: str = ""
     identity_mode: str = "gateway"
     gateway_token: str = ""
-    event_token: str = ""
+    event_signing_secret: str = ""
+    replay_window_seconds: int = 300
     max_page_size: int = 100
     crm_stub_mode: str = "ok"
     fixture_dir: str = ""
@@ -61,13 +62,17 @@ class Settings:
         fixture_dir = os.environ.get("HANDOVER_FIXTURE_DIR", "").strip()
         if not fixture_dir:
             fixture_dir = str(Path(__file__).resolve().parents[1] / "fixtures")
+        replay_window = _positive_int("HANDOVER_REPLAY_WINDOW_SECONDS", 300)
         return cls(
             database_url=database_url,
             phone_key=phone_key,
             app_env=app_env,
             identity_mode=identity_mode,
             gateway_token=os.environ.get("HANDOVER_GATEWAY_TOKEN", "").strip(),
-            event_token=os.environ.get("HANDOVER_EVENT_TOKEN", "").strip(),
+            event_signing_secret=os.environ.get(
+                "HANDOVER_EVENT_SIGNING_SECRET", ""
+            ).strip(),
+            replay_window_seconds=replay_window,
             max_page_size=_positive_int("HANDOVER_MAX_PAGE_SIZE", 100),
             crm_stub_mode=crm_stub_mode,
             fixture_dir=fixture_dir,

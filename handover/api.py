@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Iterator
 
@@ -11,7 +12,7 @@ from .config import Settings
 from .crm import CrmClient
 from .crypto import PhoneCipher
 from .db import get_session_factory
-from .errors import UnauthenticatedError
+from .errors import ReplayedEventError, UnauthenticatedError
 from .notifications import Notifier
 from .ports import SourceDirectory
 from .schemas import (
@@ -25,20 +26,40 @@ from .schemas import (
     PhoneOut,
     ReturnRequest,
 )
-from .security import Actor, actor_from_headers
+from .security import Actor, actor_from_headers, verify_request_signature
 from .service import EventRequest, HandoverService
 
 router = APIRouter()
 
-HEADER_SERVICE_TOKEN = "x-service-token"
+HEADER_SIGNATURE = "x-signature"
+HEADER_TIMESTAMP = "x-timestamp"
 
 
 def get_settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
-def get_actor(request: Request) -> Actor:
-    return actor_from_headers(request.app.state.settings, request.headers)
+async def get_actor(request: Request) -> Actor:
+    """Resolve the caller identity.
+
+    In ``gateway`` mode the gateway signs the request and this service
+    verifies that signature before it trusts the injected identity headers;
+    in ``dev`` mode (local only, refused in production) the headers are read
+    as they are.
+    """
+
+    settings: Settings = request.app.state.settings
+    if settings.identity_mode == "gateway":
+        raw_body = await request.body()
+        verify_request_signature(
+            secret=settings.gateway_token,
+            raw_body=raw_body,
+            signature=request.headers.get(HEADER_SIGNATURE),
+            timestamp=request.headers.get(HEADER_TIMESTAMP),
+            scope="gateway identity",
+            window_seconds=settings.replay_window_seconds,
+        )
+    return actor_from_headers(settings, request.headers)
 
 
 def get_cipher(request: Request) -> PhoneCipher:
@@ -77,18 +98,58 @@ def get_service(
         session.close()
 
 
-def require_service_token(request: Request) -> None:
-    """Event ingestion is a service-to-service call, not a user call."""
+async def require_signed_event(request: Request) -> str:
+    """Authenticate the event ingestion call and return the request signature.
+
+    The producer signs the raw body with the shared secret:
+
+        X-Signature = hex(hmac_sha256(secret, x_timestamp + "." + raw_body))
+
+    The service verifies the signature in constant time and only accepts a
+    timestamp inside the replay window, so a captured request cannot be
+    replayed later. A missing signature, a wrong signature or a timestamp
+    outside the window are all 401.
+    """
 
     settings: Settings = request.app.state.settings
-    expected = settings.event_token
-    if not expected:
+    secret = settings.event_signing_secret
+    if not secret:
         raise UnauthenticatedError(
-            "HANDOVER_EVENT_TOKEN is not configured; event ingestion is disabled"
+            "HANDOVER_EVENT_SIGNING_SECRET is not configured; event ingestion is disabled"
         )
-    supplied = request.headers.get(HEADER_SERVICE_TOKEN, "")
-    if supplied != expected:
-        raise UnauthenticatedError("service token mismatch")
+    raw_body = await request.body()
+    return verify_request_signature(
+        secret=secret,
+        raw_body=raw_body,
+        signature=request.headers.get(HEADER_SIGNATURE),
+        timestamp=request.headers.get(HEADER_TIMESTAMP),
+        scope="event ingestion",
+        window_seconds=settings.replay_window_seconds,
+    )
+
+
+def reject_replay(request: Request, event_id: uuid.UUID, signature: str) -> None:
+    """Refuse a replay of an already processed signed request.
+
+    The signature covers the timestamp and the body, so one signature
+    identifies one signed request. The pair (event id, signature) is the
+    identity of a delivery: sending it twice is a replay and is refused with
+    409. A redelivery of the same event that was signed afresh carries a
+    different signature, so it is not a replay; it is absorbed by the
+    database level idempotency (``duplicate_event:<outcome>``).
+    """
+
+    seen: dict[str, int] = request.app.state.seen_event_signatures
+    now = int(time.time())
+    for stale in [key for key, expiry in seen.items() if expiry < now]:
+        seen.pop(stale, None)
+    key = f"{event_id}:{signature}"
+    if key in seen:
+        raise ReplayedEventError(
+            "this signed request was already processed",
+            event_id=str(event_id),
+        )
+    seen[key] = now + request.app.state.settings.replay_window_seconds
 
 
 @router.get("/healthz")
@@ -98,11 +159,13 @@ def healthz() -> dict[str, str]:
 
 @router.post("/api/v1/events", response_model=EventResponse)
 def consume_event(
-    envelope: EventEnvelope,
+    request: Request,
     response: Response,
-    _: None = Depends(require_service_token),
+    envelope: EventEnvelope,
+    signature: str = Depends(require_signed_event),
     service: HandoverService = Depends(get_service),
 ) -> EventResponse:
+    reject_replay(request, envelope.id, signature)
     result = service.handle_event(
         EventRequest(
             event_id=envelope.id,
@@ -121,7 +184,6 @@ def consume_event(
         created=result.created,
         handover_id=result.handover.id if result.handover is not None else None,
     )
-
 
 @router.get("/api/v1/handovers", response_model=HandoverListOut)
 def list_handovers(

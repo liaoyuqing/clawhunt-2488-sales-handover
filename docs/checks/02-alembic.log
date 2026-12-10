@@ -1,4 +1,4 @@
-﻿schema rebuilt: public dropped and recreated
+schema rebuilt: public dropped and recreated
 $ alembic upgrade head
 
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
@@ -23,3 +23,5 @@ INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
 exit=0
 ALEMBIC OK
+
+alembic exit=0

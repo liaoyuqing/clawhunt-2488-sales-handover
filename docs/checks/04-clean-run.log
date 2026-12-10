@@ -1,47 +1,30 @@
-== clean run from anonymous codeload tarball ==
-tarball: codeload.github.com/liaoyuqing/clawhunt-2488-sales-handover tar.gz refs/heads/main
-files in tree: 79
-drop+create database handover_2488_clean: ok
-step1 exit=0
+﻿== clean run from the committed tree (git archive of HEAD 11b4d457478cecf65154e4bfc25ead81aad2a47c) ==
+files in tree (excluding .venv/__pycache__/.pytest_cache/.git): 48
+fresh venv from requirements.txt + requirements-dev.txt: ok
 No broken requirements found.
-step2 pip check exit=0
- 
-INFO  [alembic.runtime.migration] Running upgrade  -> 20261210_0001, sales_handovers, event inbox and notification ledg
-er
-step3 alembic upgrade head exit=0
- 
-20261210_0001 (head)
-step4 alembic current exit=0
- 
-INFO  [alembic.runtime.migration] Running downgrade 20261210_0001 -> , sales_handovers, event inbox and notification le
-dger
-step5 alembic downgrade base exit=0
- 
-INFO  [alembic.runtime.migration] Running upgrade  -> 20261210_0001, sales_handovers, event inbox and notification ledg
-er
-step6 alembic upgrade head (rebuild) exit=0
-..............................................................           [100%]
-62 passed in 9.17s
-step7 pytest exit=0
-..............................................................           [100%]
-62 passed in 11.18s
-step8 pytest (second run, proves fixtures are repeatable) exit=0
-files in tree (excluding .venv): 79
----- repeatability: truncate and rerun ----
-truncated 3 tables
-..............................................................           [100%]
-62 passed in 11.83s
-step9 pytest exit=0
-files in tree (excluding .venv/__pycache__/.pytest_cache/.git): 44
----- HTTP smoke on the clean tree ----
-truncated 3 tables
+pip check exit=0
+drop+create database handover_2488_clean_r2b: ok
+alembic upgrade head exit=0
+alembic downgrade base exit=0
+alembic upgrade head exit=0
+alembic current exit=0  20261210_0001 (head)
+pytest run1 exit=0: 70 passed in 9.71s
+pytest run2 exit=0: 70 passed in 8.08s
+
+---- HTTP smoke on the clean tree (uvicorn + scripts/smoke.py) ----
 [201] POST /api/v1/events (signed)
-    {'outcome': 'created', 'created': True, 'handover_id': '0e48f4fa-64e0-4389-a41c-b5276f82b2fc'}
-[200] POST /api/v1/events (replay)
+    {'outcome': 'created', 'created': True, 'handover_id': '15b79d46-7171-405f-a18f-ab18f5d0784d'}
+[409] POST /api/v1/events (replay of the same signature)
+    {'error': {'code': 'replayed_event', 'message': 'this signed request was already processed', 'details': {'event_id': 'f4b45041-448a-4338-80d9-54d14170f07e'}}}
+[200] POST /api/v1/events (same event id, freshly signed)
+    {'outcome': 'duplicate_event:created', 'created': False, 'handover_id': '15b79d46-7171-405f-a18f-ab18f5d0784d'}
 [200] GET /api/v1/handovers/{id}
 [200] POST /api/v1/handovers/{id}/claim
 [200] GET /api/v1/handovers?status=claimed
 [200] POST /api/v1/events (contract_voided)
+    {'outcome': 'cancelled', 'created': False, 'handover_id': '15b79d46-7171-405f-a18f-ab18f5d0784d'}
 SMOKE OK
+
 smoke exit=0
-(further identical-shape payload lines omitted: 5)
+
+hygiene scan over the tree (platform key / GitHub token / Authorization bearer / local address / bare IP / 40-hex sha / placeholder words): HITS=0

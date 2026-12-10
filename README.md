@@ -29,11 +29,13 @@ handover/
   ports.py        企业、联系人、合同、到访、顾问备注的读模型端口（夹具实现）
   crm.py          CRM 端口（可切换成功/失败桩）
   notifications.py 通知端口（数据库记账桩，可直接换成网关客户端）
-  security.py     身份、角色与站点范围（网关模式下由共享密钥校验签名头）
+  security.py     身份、角色与站点范围 + 事件入口签名校验（常量时间比较）
+  signing.py      HMAC-SHA256 请求签名（时间戳与请求体一起签名）
+  logging_utils.py 日志脱敏（密钥统一渲染为 ***）
   crypto.py       手机号 Fernet 加解密（v1: 前缀便于轮换）
 alembic/          初始迁移（三张表、约束与索引）
 fixtures/seed.json 虚构客户数据（企业/联系人/合同/到访/备注）
-tests/            62 条 pytest，逐条覆盖 4 条 AC 与安全/加密/CRM 分支
+tests/            70 条 pytest，逐条覆盖 4 条 AC 与安全/加密/CRM 分支
 docs/package-fields.md 资料包字段说明（交付物）
 docs/checks/      真实运行日志（迁移、pytest、HTTP 冒烟）
 ```
@@ -44,16 +46,34 @@ docs/checks/      真实运行日志（迁移、pytest、HTTP 冒烟）
 | --- | --- | --- |
 | `HANDOVER_DATABASE_URL` | 是 | `postgresql+psycopg://USER@DB_HOST:PORT/DB_NAME` |
 | `HANDOVER_PHONE_KEY` | 是 | 32 字节 urlsafe base64 的 Fernet 密钥 |
-| `HANDOVER_EVENT_TOKEN` | 事件入口必填 | 事件投递方与本单位共享的令牌 |
-| `HANDOVER_IDENTITY_MODE` | 否 | `gateway`（默认，校验共享密钥）或 `dev` |
-| `HANDOVER_GATEWAY_TOKEN` | gateway 模式必填 | 网关注入身份的共享密钥 |
+| `HANDOVER_EVENT_SIGNING_SECRET` | 事件入口必填 | 事件投递方与本单位共享的 HMAC 签名密钥 |
+| `HANDOVER_IDENTITY_MODE` | 否 | `gateway`（默认，校验网关签名）或 `dev` |
+| `HANDOVER_GATEWAY_TOKEN` | gateway 模式必填 | 网关注入身份的 HMAC 签名密钥 |
+| `HANDOVER_REPLAY_WINDOW_SECONDS` | 否 | 时间戳容差窗口，默认 300 秒 |
 | `HANDOVER_CRM_STUB_MODE` | 否 | `ok`（默认）/`fail`，用于演练同步失败 |
 | `HANDOVER_FIXTURE_DIR` | 否 | 读模型夹具目录，默认 `fixtures/` |
 | `HANDOVER_MAX_PAGE_SIZE` | 否 | 列表页大小上限，默认 100 |
 | `APP_ENV` | 否 | 取 `production` 时拒绝 `dev` 身份模式 |
 
 `dev` 模式只信任 `X-Actor-Id` / `X-Actor-Role` / `X-Org-Id` / `X-Site-Ids`，
-用于本地联调；生产必须走 `gateway` 模式，由网关签名后注入同样四个头。
+用于本地联调，且 `APP_ENV=production` 时直接拒绝启动；生产必须走 `gateway` 模式，
+由网关用共享密钥对请求签名，本服务校验签名后才采信这四个身份头。
+
+## 3.1 两种签名模式的关系
+
+| 模式 | 谁签名 | 签名密钥变量 | 服务端行为 |
+| --- | --- | --- | --- |
+| `gateway`（默认） | 网关对**整个请求**签名 | `HANDOVER_GATEWAY_TOKEN` | 校验签名与时间戳，通过后才读 `X-Actor-*` 身份头 |
+| 事件入口（服务到服务） | 事件投递方对**请求体**签名 | `HANDOVER_EVENT_SIGNING_SECRET` | 校验签名与时间戳，通过后才消费事件 |
+| `dev` | 不签名 | — | 仅本地联调可用，production 环境拒绝启动 |
+
+签名算法（两处相同）：`X-Signature = hex(hmac_sha256(secret, x_timestamp + "." + raw_body))`，
+服务端用 `hmac.compare_digest` 做常量时间比较；`X-Timestamp` 是 Unix 秒，
+与服务端时间相差超过 `HANDOVER_REPLAY_WINDOW_SECONDS`（默认 300 秒）即 401。
+把时间戳一起签名是必要的：若签名只覆盖请求体，截获的请求可以靠刷新
+`X-Timestamp` 无限重放。完全相同的一次投递（同一 event id、同一签名）再发一次
+返回 409 `replayed_event`；换了时间戳重新签名的重投不是重放，由事件 id 幂等吸收，
+返回 `duplicate_event:<原 outcome>`。
 
 ## 4. 迁移与启动
 
@@ -66,7 +86,7 @@ python -m uvicorn handover.main:app --host "$HANDOVER_HOST" --port "$HANDOVER_PO
 
 ## 5. 事件入口
 
-`POST /api/v1/events`，请求头 `X-Service-Token`，请求体：
+`POST /api/v1/events`，请求头 `X-Signature`（HMAC 签名）与 `X-Timestamp`（Unix 秒），请求体：
 
 ```json
 {
@@ -79,6 +99,14 @@ python -m uvicorn handover.main:app --host "$HANDOVER_HOST" --port "$HANDOVER_PO
     "intake": {"move_in_date": "2027-01-05", "on_site_contact": {"name": "陈晓帆", "phone": "13900001001"}, "headcount": 36, "access_card_count": 30, "special_terms": "无"}
   }
 }
+```
+
+签名示例（`secret` 取自 `HANDOVER_EVENT_SIGNING_SECRET`，`raw_body` 是实际发出的字节）：
+
+```python
+sent_at = int(time.time())
+signature = hmac.new(secret.encode(), f"{sent_at}.".encode() + raw_body, hashlib.sha256).hexdigest()
+headers = {"X-Signature": signature, "X-Timestamp": str(sent_at)}
 ```
 
 `sales.contract_voided` 与 `sales.contract_cancelled` 走同一入口，`payload`
@@ -109,13 +137,13 @@ pending_claim/returned_for_info --cancel(sales_admin 或合同作废)--> cancell
 - `claim` 要求 `member_manager` 角色、站点授权、`missing_fields` 为空；
 - `returned_for_info` 只能由 `pending_claim` 进入，补齐后自动回到 `pending_claim`；
 - 合同作废由事件触发，`cancel_reason` 前缀 `contract_voided`；人工取消前缀
-  `manual_cancel`，两者都要求 `sales_admin`（作废事件由服务令牌驱动）。
+  `manual_cancel`，两者都要求 `sales_admin`（作废事件由事件入口的签名请求驱动）。
 
 ## 7. 接口
 
 | 方法 | 路径 | 角色 | 说明 |
 | --- | --- | --- | --- |
-| POST | `/api/v1/events` | 服务令牌 | 消费签署/作废事件 |
+| POST | `/api/v1/events` | HMAC 签名 | 消费签署/作废事件（缺签名/超窗 401，重放 409） |
 | GET | `/api/v1/handovers` | 三角色 | 按 `status`/`site_id` 过滤，招商顾问只看自己，会员经理只看授权站点 |
 | GET | `/api/v1/handovers/{id}` | 三角色 | 详情（含 `package`、`missing_fields`） |
 | POST | `/api/v1/handovers/{id}/claim` | member_manager | 认领并完成交接 |
@@ -125,9 +153,9 @@ pending_claim/returned_for_info --cancel(sales_admin 或合同作废)--> cancell
 | POST | `/api/v1/handovers/{id}/crm-sync` | sales_admin / member_manager | 重试 CRM 同步 |
 | GET | `/api/v1/handovers/{id}/contacts/{index}/phone` | 三角色 | 解密查看联系人手机号 |
 
-错误统一为 `{"error": {"code", "message", "details"}}`；`401` 身份缺失、
-`403` 角色或站点不足、`404` 跨组织或不存在、`409` 状态机冲突或必填未齐、
-`422` 入参不合法。
+错误统一为 `{"error": {"code", "message", "details"}}`；`401` 身份缺失或签名/时间戳
+不合法、`403` 角色或站点不足、`404` 跨组织或不存在、`409` 状态机冲突、必填未齐
+或重放、`422` 入参不合法。
 
 ## 8. 资料包与脱敏
 
@@ -154,11 +182,12 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-预期 `62 passed`。`tests/conftest.py` 用子进程跑 `alembic upgrade head` 建表，
+预期 `70 passed`。`tests/conftest.py` 用子进程跑 `alembic upgrade head` 建表，
 每个用例后 TRUNCATE 三张表，因此用例之间互不污染。
 
 `scripts/smoke.py` 对已启动的进程做真实 HTTP 冒烟（创建、重投、认领、列表、
-作废），只打印路径与状态码，可安全留存日志。
+作废），只打印路径与状态码，可安全留存日志；它用 `SMOKE_SIGNING_SECRET` 复现同一套
+HMAC 签名。
 
 ## 10. 数据说明
 

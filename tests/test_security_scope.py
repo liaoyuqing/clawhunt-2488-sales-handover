@@ -1,8 +1,11 @@
-"""Identity, service token and org/site scoping."""
+"""Identity, HMAC request signing, replay protection and org/site scoping."""
 
 from __future__ import annotations
 
 import dataclasses
+import json
+import logging
+import time
 
 import pytest
 
@@ -11,14 +14,17 @@ from fastapi.testclient import TestClient
 from helpers import (
     ADMIN,
     ORG_OTHER,
-    SERVICE_TOKEN,
+    REPLAY_WINDOW_SECONDS,
+    SIGNING_SECRET,
     create_handover,
+    event_body,
     headers,
     post_event,
     service_headers,
     signed_event,
 )
 from handover.main import create_app
+from handover.signing import sign_body
 
 
 def test_missing_identity_headers_are_rejected(client):
@@ -27,22 +33,98 @@ def test_missing_identity_headers_are_rejected(client):
     assert response.json()["error"]["code"] == "unauthenticated"
 
 
-def test_event_ingestion_requires_the_service_token(client):
+def test_event_ingestion_without_a_signature_is_rejected(client):
     envelope = signed_event()
-    missing = client.post("/api/v1/events", json=envelope)
+    missing = client.post("/api/v1/events", content=event_body(envelope))
     assert missing.status_code == 401, missing.text
+    assert missing.json()["error"]["code"] == "unauthenticated"
 
-    wrong = post_event(client, envelope, token="not-the-token")
+    # a timestamp without a signature is still refused
+    without_signature = client.post(
+        "/api/v1/events",
+        content=event_body(envelope),
+        headers={"X-Timestamp": str(int(time.time()))},
+    )
+    assert without_signature.status_code == 401, without_signature.text
+
+
+def test_event_ingestion_with_a_wrong_signature_is_rejected(client):
+    envelope = signed_event()
+    wrong = post_event(client, envelope, signature="00" * 32)
     assert wrong.status_code == 401, wrong.text
+    assert wrong.json()["error"]["code"] == "unauthenticated"
 
-    unused = signed_event()
-    ok = post_event(client, unused)
-    assert ok.status_code == 201, ok.text
+    # a signature computed under another key must not pass either
+    wrong_key = post_event(client, envelope, signing_key="unrelated-signing-key")
+    assert wrong_key.status_code == 401, wrong_key.text
 
 
-def test_gateway_mode_checks_the_shared_secret(settings, directory, crm_client):
+def test_event_ingestion_outside_the_replay_window_is_rejected(client):
+    envelope = signed_event()
+    stale = post_event(client, envelope, timestamp=int(time.time()) - REPLAY_WINDOW_SECONDS - 60)
+    assert stale.status_code == 401, stale.text
+    assert stale.json()["error"]["code"] == "unauthenticated"
+
+    future = post_event(client, envelope, timestamp=int(time.time()) + REPLAY_WINDOW_SECONDS + 60)
+    assert future.status_code == 401, future.text
+
+
+def test_replaying_the_same_signed_request_is_a_conflict(client):
+    envelope = signed_event()
+    body = event_body(envelope)
+    sent_at = int(time.time())
+    digest = sign_body(SIGNING_SECRET, body, sent_at)
+
+    first = client.post(
+        "/api/v1/events",
+        content=body,
+        headers=service_headers(body, signature=digest, timestamp=sent_at),
+    )
+    assert first.status_code == 201, first.text
+
+    # the very same body, the very same timestamp and the very same
+    # signature: a captured request being replayed
+    replay = client.post(
+        "/api/v1/events",
+        content=body,
+        headers=service_headers(body, signature=digest, timestamp=sent_at),
+    )
+    assert replay.status_code == 409, replay.text
+    assert replay.json()["error"]["code"] == "replayed_event"
+
+
+def test_the_same_event_id_with_a_fresh_signature_is_still_idempotent(client, session):
+    """A retry with a new timestamp is not a replay: the event id absorbs it."""
+
+    envelope = signed_event()
+    first = post_event(client, envelope)
+    assert first.status_code == 201, first.text
+
+    retried = post_event(client, envelope, timestamp=int(time.time()) + 1)
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["outcome"].startswith("duplicate_event:")
+
+
+def test_the_signature_covers_the_exact_body(client):
+    envelope = signed_event()
+    body = event_body(envelope)
+    digest = sign_body(SIGNING_SECRET, body + b" ", int(time.time()))
+
+    response = client.post(
+        "/api/v1/events",
+        content=body,
+        headers=service_headers(body, signature=digest),
+    )
+    assert response.status_code == 401, response.text
+
+
+def test_gateway_mode_verifies_the_signature_before_trusting_the_headers(
+    settings, directory, crm_client
+):
     gateway_settings = dataclasses.replace(
-        settings, identity_mode="gateway", gateway_token="gw-secret"
+        settings,
+        identity_mode="gateway",
+        gateway_token="gw-signing-secret",
     )
     gateway_app = create_app(
         gateway_settings, directory=directory, crm_client=crm_client
@@ -51,9 +133,20 @@ def test_gateway_mode_checks_the_shared_secret(settings, directory, crm_client):
         denied = gateway.get("/api/v1/handovers", headers=headers())
         assert denied.status_code == 401, denied.text
 
+        wrong_signature = gateway.get(
+            "/api/v1/handovers",
+            headers={**headers(), "X-Signature": "11" * 32, "X-Timestamp": str(int(time.time()))},
+        )
+        assert wrong_signature.status_code == 401, wrong_signature.text
+
+        sent_at = int(time.time())
         allowed = gateway.get(
             "/api/v1/handovers",
-            headers={**headers(), "X-Gateway-Token": "gw-secret"},
+            headers={
+                **headers(),
+                "X-Signature": sign_body("gw-signing-secret", b"", sent_at),
+                "X-Timestamp": str(sent_at),
+            },
         )
         assert allowed.status_code == 200, allowed.text
 
@@ -90,3 +183,60 @@ def test_cross_org_scope_is_enforced(client):
 
 def test_health_endpoint_is_open(client):
     assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_the_logs_never_contain_the_secret(client, caplog):
+    """The signature and the secret must not reach the log stream."""
+
+    envelope = signed_event()
+    body = event_body(envelope)
+    digest = sign_body(SIGNING_SECRET, body, int(time.time()))
+
+    with caplog.at_level(logging.DEBUG):
+        response = client.post(
+            "/api/v1/events",
+            content=body,
+            headers=service_headers(body, signature=digest),
+        )
+    assert response.status_code == 201, response.text
+
+    stream = caplog.text
+    assert SIGNING_SECRET not in stream
+    assert digest not in stream
+
+
+def test_a_secret_echoed_by_the_logger_is_masked(caplog):
+    """Even a careless logger call cannot leak the registered secret."""
+
+    from handover.logging_utils import install_secret_masking, register_secret
+
+    install_secret_masking()
+    register_secret("logged-secret-value")
+    logger = logging.getLogger("handover.test")
+    with caplog.at_level(logging.INFO):
+        logger.info("token=%s", "logged-secret-value")
+    assert "logged-secret-value" not in caplog.text
+    assert "***" in caplog.text
+
+
+def test_the_secret_is_never_written_to_the_database(client, session):
+    """A signed event must not persist the signature or the secret."""
+
+    from sqlalchemy import text
+
+    envelope = signed_event()
+    body = event_body(envelope)
+    digest = sign_body(SIGNING_SECRET, body, int(time.time()))
+    response = client.post(
+        "/api/v1/events",
+        content=body,
+        headers=service_headers(body, signature=digest),
+    )
+    assert response.status_code == 201, response.text
+
+    rows = session.execute(
+        text("select payload::text from sales_handover_events")
+    ).scalars().all()
+    for row in rows:
+        assert digest not in row
+        assert SIGNING_SECRET not in row
