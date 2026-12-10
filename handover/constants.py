@@ -54,8 +54,9 @@ SPECIAL_TERMS_NONE: Final = "无"
 
 PAYMENT_CYCLES: Final = ("monthly", "quarterly", "semiannual", "annual")
 
-# Commercial terms that must never appear in a package (bottom price,
-# concession rate). Checked as substrings against every key and string value.
+# Key names that must never appear in a package. The key gate is the primary
+# barrier: a structured leak always arrives as a field name, and a short word
+# such as ``discount`` is unambiguous in a key position.
 FORBIDDEN_COMMERCIAL_KEYS: Final = (
     "floor_price",
     "base_price",
@@ -68,6 +69,28 @@ FORBIDDEN_COMMERCIAL_KEYS: Final = (
     "让利",
     "返点",
     "折扣",
+)
+
+# Free text is different: a legitimate company name may well contain a short
+# word from the list above ("折扣俱乐部 Discount Club"), so a value is only
+# rejected when it carries a full commercial phrase. Bare 折扣 / discount /
+# rebate are deliberately absent; the numeric forms (``折扣 8%``) still match.
+FORBIDDEN_VALUE_PATTERNS: Final = (
+    r"底价",
+    r"让利",
+    r"返点",
+    r"折扣率",
+    r"折扣\s*[:：]?\s*\d",
+    r"floor\s*price",
+    r"base\s*price",
+    r"bottom\s*price",
+    r"concession\s*rate",
+    r"discount\s*rate",
+    r"rebate\s*rate",
+    r"net\s*rate",
+    r"commission\s*rate",
+    r"discount\s*[:：]?\s*\d",
+    r"rebate\s*[:：]?\s*\d",
 )
 
 # Fields copied verbatim from the contract source into the package summary.

@@ -240,3 +240,50 @@ def test_the_secret_is_never_written_to_the_database(client, session):
     for row in rows:
         assert digest not in row
         assert SIGNING_SECRET not in row
+
+
+def test_a_replay_is_refused_after_the_in_process_cache_is_gone(client, app):
+    """Durability: the database row, not the dict, is the authority."""
+
+    envelope = signed_event()
+    body = event_body(envelope)
+    sent_at = int(time.time())
+    digest = sign_body(SIGNING_SECRET, body, sent_at)
+
+    first = client.post(
+        "/api/v1/events",
+        content=body,
+        headers=service_headers(body, signature=digest, timestamp=sent_at),
+    )
+    assert first.status_code == 201, first.text
+
+    # simulate a restart: the in-process fast path is empty again
+    app.state.seen_event_signatures.clear()
+
+    replay = client.post(
+        "/api/v1/events",
+        content=body,
+        headers=service_headers(body, signature=digest, timestamp=sent_at),
+    )
+    assert replay.status_code == 409, replay.text
+    assert replay.json()["error"]["code"] == "replayed_event"
+
+
+def test_the_signature_fingerprint_is_persisted_with_the_event(client, session):
+    from sqlalchemy import text
+
+    envelope = signed_event()
+    body = event_body(envelope)
+    sent_at = int(time.time())
+    digest = sign_body(SIGNING_SECRET, body, sent_at)
+    response = client.post(
+        "/api/v1/events",
+        content=body,
+        headers=service_headers(body, signature=digest, timestamp=sent_at),
+    )
+    assert response.status_code == 201, response.text
+
+    stored = session.execute(
+        text("select signature from sales_handover_events")
+    ).scalars().all()
+    assert digest in stored

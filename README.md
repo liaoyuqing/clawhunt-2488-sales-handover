@@ -35,8 +35,9 @@ handover/
   crypto.py       手机号 Fernet 加解密（v1: 前缀便于轮换）
 alembic/          初始迁移（三张表、约束与索引）
 fixtures/seed.json 虚构客户数据（企业/联系人/合同/到访/备注）
-tests/            70 条 pytest，逐条覆盖 4 条 AC 与安全/加密/CRM 分支
+tests/            78 条 pytest，逐条覆盖 4 条 AC 与安全/加密/CRM 分支
 docs/package-fields.md 资料包字段说明（交付物）
+scripts/offline_checks.py 零依赖自检（SQLite 内存库，26 项断言）
 docs/checks/      真实运行日志（迁移、pytest、HTTP 冒烟）
 ```
 
@@ -173,16 +174,30 @@ pending_claim/returned_for_info --cancel(sales_admin 或合同作废)--> cancell
 
 ## 9. 测试
 
-需要一个可丢弃的 PostgreSQL 16 库（测试会重建 `public` schema）：
+有两条路径，按需要选：
 
 ```bash
-createdb handover_test
-export HANDOVER_TEST_DATABASE_URL="postgresql+psycopg://USER@DB_HOST:PORT/handover_test"
+python scripts/offline_checks.py   # 零外部依赖：SQLite 内存库 + 同一套业务代码
+python -m pytest -q                # 全量：需要 PostgreSQL 16
+```
+
+**离线自检**（`scripts/offline_checks.py`）不连任何数据库、不读任何环境变量：
+它用 `create_engine("sqlite://")` + `StaticPool` 从 ORM 元数据建表，再驱动
+**同一份** service / assembly / intake / crypto 代码，覆盖幂等、重放、认领与作废、
+脱敏口径、`missing_fields` 顺序与 `special_terms` 三态、手机号密文与日志脱敏。
+末行打印 `OFFLINE CHECKS OK (N checks)`，退出码 0。Alembic 迁移不受影响
+（该脚本从 `Base.metadata` 建表，不走迁移）。
+
+**全量测试**需要一个可丢弃的 PostgreSQL 16 库（会重建 `public` schema）：
+
+```bash
+docker compose up -d --wait          # 或用任何本机 PostgreSQL 16
+export HANDOVER_TEST_DATABASE_URL="postgresql+psycopg://handover:handover_local_dev@DB_HOST:55432/handover_test"
 pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-预期 `70 passed`。`tests/conftest.py` 用子进程跑 `alembic upgrade head` 建表，
+预期 `78 passed`。`tests/conftest.py` 用子进程跑 `alembic upgrade head` 建表，
 每个用例后 TRUNCATE 三张表，因此用例之间互不污染。
 
 `scripts/smoke.py` 对已启动的进程做真实 HTTP 冒烟（创建、重投、认领、列表、

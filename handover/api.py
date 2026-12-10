@@ -129,27 +129,26 @@ async def require_signed_event(request: Request) -> str:
 
 
 def reject_replay(request: Request, event_id: uuid.UUID, signature: str) -> None:
-    """Refuse a replay of an already processed signed request.
+    """Refuse a replay of an already processed signed request (fast path).
 
-    The signature covers the timestamp and the body, so one signature
-    identifies one signed request. The pair (event id, signature) is the
-    identity of a delivery: sending it twice is a replay and is refused with
-    409. A redelivery of the same event that was signed afresh carries a
-    different signature, so it is not a replay; it is absorbed by the
-    database level idempotency (``duplicate_event:<outcome>``).
+    The signature covers the timestamp and the body, so one signature identifies
+    one signed request. This in-process cache rejects an immediate resend without
+    touching the database; the authoritative check is the unique
+    ``sales_handover_events.signature`` column, which survives a restart and
+    also covers a second process behind the same load balancer (see
+    ``HandoverService.signature_seen``).
     """
 
     seen: dict[str, int] = request.app.state.seen_event_signatures
     now = int(time.time())
     for stale in [key for key, expiry in seen.items() if expiry < now]:
         seen.pop(stale, None)
-    key = f"{event_id}:{signature}"
-    if key in seen:
+    if signature in seen:
         raise ReplayedEventError(
             "this signed request was already processed",
             event_id=str(event_id),
         )
-    seen[key] = now + request.app.state.settings.replay_window_seconds
+    seen[signature] = now + request.app.state.settings.replay_window_seconds
 
 
 @router.get("/healthz")
@@ -173,6 +172,7 @@ def consume_event(
             org_id=envelope.org_id,
             payload=envelope.payload,
             occurred_at=envelope.occurred_at,
+            signature=signature,
         )
     )
     if not result.created:

@@ -7,17 +7,24 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     DateTime,
     Index,
     String,
     Text,
     UniqueConstraint,
+    Uuid,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+# Dialect-adaptive types: PostgreSQL keeps JSONB and UUID, while SQLite (used by
+# the zero-dependency offline check) falls back to JSON and CHAR(32). The Alembic
+# migration is written for PostgreSQL and is not affected by this choice.
+JSONType = JSON().with_variant(JSONB, "postgresql")
+UUIDType = Uuid(as_uuid=True)
 
 from .constants import (
     ALL_CRM_STATUSES,
@@ -34,12 +41,12 @@ class Base(DeclarativeBase):
 class OrgScopedMixin:
     """Columns every business table in this workspace carries."""
 
-    org_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
-    site_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    org_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    site_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
-    created_by: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUIDType)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -75,25 +82,25 @@ class SalesHandover(OrgScopedMixin, Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
-        PGUUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+        UUIDType, primary_key=True, default=uuid.uuid4
     )
-    contract_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
-    lead_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
-    sales_rep_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    contract_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    lead_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    sales_rep_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     status: Mapped[str] = mapped_column(
         String(32), nullable=False, server_default=STATUS_PENDING_CLAIM
     )
     package: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, server_default="{}"
+        JSONType, nullable=False, server_default="{}"
     )
     missing_fields: Mapped[list[str]] = mapped_column(
-        JSONB, nullable=False, server_default="[]"
+        JSONType, nullable=False, server_default="[]"
     )
-    intake: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    intake: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
     target_member_manager_id: Mapped[uuid.UUID | None] = mapped_column(
-        PGUUID(as_uuid=True), nullable=True
+        UUIDType, nullable=True
     )
-    claimed_by: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    claimed_by: Mapped[uuid.UUID | None] = mapped_column(UUIDType)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     return_reason: Mapped[str | None] = mapped_column(Text)
     returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -101,7 +108,7 @@ class SalesHandover(OrgScopedMixin, Base):
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    source_event_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    source_event_id: Mapped[uuid.UUID | None] = mapped_column(UUIDType)
     crm_sync_status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=CRM_PENDING
     )
@@ -121,24 +128,29 @@ class HandoverEvent(Base):
     __tablename__ = "sales_handover_events"
     __table_args__ = (
         UniqueConstraint("event_id", name="uq_sales_handover_events_event_id"),
+        UniqueConstraint("signature", name="uq_sales_handover_events_signature"),
         Index("ix_sales_handover_events_contract", "contract_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
-        PGUUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+        UUIDType, primary_key=True, default=uuid.uuid4
     )
-    org_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
-    event_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    org_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    event_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
-    contract_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
-    handover_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    contract_id: Mapped[uuid.UUID | None] = mapped_column(UUIDType)
+    handover_id: Mapped[uuid.UUID | None] = mapped_column(UUIDType)
     outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    # Durable replay protection: the HMAC signature of the request that produced
+    # this row. It survives a restart, so a captured request cannot be replayed
+    # after the process comes back, and the in-process cache is only a fast path.
+    signature: Mapped[str | None] = mapped_column(String(64))
     occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     payload: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, server_default="{}"
+        JSONType, nullable=False, server_default="{}"
     )
 
 
@@ -151,15 +163,15 @@ class HandoverNotification(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
-        PGUUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+        UUIDType, primary_key=True, default=uuid.uuid4
     )
-    org_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
-    site_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
-    handover_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    org_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    site_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    handover_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     audience: Mapped[str] = mapped_column(String(32), nullable=False)
     template: Mapped[str] = mapped_column(String(64), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, server_default="{}"
+        JSONType, nullable=False, server_default="{}"
     )
     channel: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="stub"

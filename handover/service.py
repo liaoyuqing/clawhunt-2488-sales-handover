@@ -8,8 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from .assembly import assert_no_commercial_terms, build_package
@@ -40,11 +39,13 @@ from .errors import (
     InvalidTransition,
     NotFoundError,
     PackageRedactionError,
+    ReplayedEventError,
 )
 from .intake import compute_missing, normalise_intake
 from .models import HandoverEvent, SalesHandover
 from .notifications import Notifier
 from .ports import SourceDirectory
+from .upsert import insert_ignore
 from .security import (
     ROLE_MEMBER_MANAGER,
     ROLE_SALES_ADMIN,
@@ -70,6 +71,9 @@ class EventRequest:
     org_id: uuid.UUID
     payload: dict[str, Any]
     occurred_at: datetime | None = None
+    # HMAC of the signed request that carried this event. Persisted with the
+    # inbox row so replay detection survives a process restart.
+    signature: str | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +111,12 @@ class HandoverService:
         if event_type != EVENT_CONTRACT_SIGNED and event_type not in VOID_EVENT_TYPES:
             return HandoverResult(None, False, "ignored_event_type")
 
+        if request.signature and self.signature_seen(request.signature):
+            raise ReplayedEventError(
+                "this signed request was already processed",
+                event_id=str(request.event_id),
+            )
+
         contract_id = self._uuid(request.payload.get("contract_id"), "contract_id")
         inbox_id = self._record_event(request, contract_id)
         if inbox_id is None:
@@ -116,34 +126,49 @@ class HandoverService:
             return self._on_signed(request, contract_id, inbox_id)
         return self._on_voided(request, contract_id, inbox_id)
 
-    def _record_event(self, request: EventRequest, contract_id: uuid.UUID) -> uuid.UUID | None:
-        stmt = (
-            pg_insert(HandoverEvent)
-            .values(
-                org_id=request.org_id,
-                event_id=request.event_id,
-                event_type=request.event_type,
-                contract_id=contract_id,
-                outcome="received",
-                occurred_at=request.occurred_at,
-                payload=request.payload,
-            )
-            .on_conflict_do_nothing(index_elements=["event_id"])
-            .returning(HandoverEvent.id)
+    def signature_seen(self, signature: str) -> bool:
+        """True when this exact signed request was already consumed.
+
+        The lookup hits the database, so it keeps working after a restart and
+        across processes that share the database; the in-process cache in the
+        API layer is only a fast path in front of it.
+        """
+
+        return (
+            self.session.execute(
+                select(HandoverEvent.id).where(HandoverEvent.signature == signature)
+            ).scalar_one_or_none()
+            is not None
         )
-        return self.session.execute(stmt).scalar_one_or_none()
+
+    def _record_event(self, request: EventRequest, contract_id: uuid.UUID) -> uuid.UUID | None:
+        return insert_ignore(
+            self.session,
+            HandoverEvent,
+            {
+                "org_id": request.org_id,
+                "event_id": request.event_id,
+                "event_type": request.event_type,
+                "contract_id": contract_id,
+                "outcome": "received",
+                "signature": request.signature,
+                "occurred_at": request.occurred_at,
+                "payload": request.payload,
+            },
+            ["event_id"],
+        )
 
     def _replay(self, request: EventRequest) -> HandoverResult:
         existing = self.session.execute(
             select(HandoverEvent).where(HandoverEvent.event_id == request.event_id)
         ).scalar_one()
-        handover = (
-            self.session.get(SalesHandover, existing.handover_id)
-            if existing.handover_id
-            else None
-        )
+        # Read the scalars before the rollback: it expires the instance, and an
+        # expired attribute would need a second query after the transaction ends.
+        outcome = existing.outcome
+        handover_id = existing.handover_id
+        handover = self.session.get(SalesHandover, handover_id) if handover_id else None
         self.session.rollback()
-        return HandoverResult(handover, False, f"duplicate_event:{existing.outcome}")
+        return HandoverResult(handover, False, f"duplicate_event:{outcome}")
 
     def _on_signed(
         self, request: EventRequest, contract_id: uuid.UUID, inbox_id: uuid.UUID
@@ -179,26 +204,25 @@ class HandoverService:
             "intake_complete": not missing,
         }
 
-        stmt = (
-            pg_insert(SalesHandover)
-            .values(
-                org_id=org_id,
-                site_id=site_id,
-                contract_id=contract_id,
-                lead_id=lead_id,
-                sales_rep_id=sales_rep_id,
-                status=STATUS_PENDING_CLAIM,
-                package=package,
-                missing_fields=missing,
-                intake=intake,
-                signed_at=signed_at,
-                source_event_id=request.event_id,
-                crm_sync_status=CRM_PENDING,
-            )
-            .on_conflict_do_nothing(index_elements=["contract_id"])
-            .returning(SalesHandover.id)
+        new_id = insert_ignore(
+            self.session,
+            SalesHandover,
+            {
+                "org_id": org_id,
+                "site_id": site_id,
+                "contract_id": contract_id,
+                "lead_id": lead_id,
+                "sales_rep_id": sales_rep_id,
+                "status": STATUS_PENDING_CLAIM,
+                "package": package,
+                "missing_fields": missing,
+                "intake": intake,
+                "signed_at": signed_at,
+                "source_event_id": request.event_id,
+                "crm_sync_status": CRM_PENDING,
+            },
+            ["contract_id"],
         )
-        new_id = self.session.execute(stmt).scalar_one_or_none()
 
         if new_id is None:
             existing = self._by_contract(contract_id)
@@ -509,9 +533,19 @@ class HandoverService:
     def _finish_event(
         self, inbox_id: uuid.UUID, outcome: str, handover_id: uuid.UUID | None
     ) -> None:
-        event = self.session.get(HandoverEvent, inbox_id)
-        event.outcome = outcome
-        event.handover_id = handover_id
+        """Record the outcome on the inbox row.
+
+        An UPDATE by primary key is used on purpose: the portable upsert may
+        have inserted the row without the ORM identity map knowing about it, so
+        a session.get would try to load a row this transaction has not
+        committed yet.
+        """
+
+        self.session.execute(
+            update(HandoverEvent)
+            .where(HandoverEvent.id == inbox_id)
+            .values(outcome=outcome, handover_id=handover_id)
+        )
 
     def _notify(
         self,

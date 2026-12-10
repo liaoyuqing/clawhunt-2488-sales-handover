@@ -1,0 +1,17 @@
+# Disposable PostgreSQL 16 for the full test suite (scripts/offline_checks.py
+# needs none of this). The password is a local throw-away value, never a
+# credential for any real environment.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: handover
+      POSTGRES_PASSWORD: handover_local_dev
+      POSTGRES_DB: handover_test
+    ports:
+      - "55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U handover -d handover_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

@@ -1,0 +1,38 @@
+== 1 idempotency: one handover per contract, one row per event ==
+  ok  first delivery creates the handover
+  ok  a second event for the same contract is absorbed
+  ok  exactly one handover row exists
+== 2 durable replay: the signature fingerprint survives the cache ==
+  ok  the signature is persisted on the inbox row
+  ok  a replayed signature is refused from the database
+== 3 state machine: claim once, then the contract is voided ==
+  ok  a complete intake leaves nothing missing
+  ok  the member manager claims it
+  ok  a claimed handover is complete
+  ok  the same manager re-claiming is idempotent
+  ok  another manager cannot steal the claim
+  ok  voiding the contract cancels the handover
+== 4 redaction: keys always, free text only on a full phrase ==
+  ok  a forbidden key is refused
+  ok  a legitimate company name containing a short term is accepted
+  ok  a full commercial phrase in free text is still refused
+== 5 missing_fields: fixed order and the special_terms three states ==
+  ok  all five fields are missing for an empty form
+  ok  the order is canonical
+  ok  a blank special_terms counts as missing
+  ok  special_terms = �� is a legitimate answer
+  ok  a non-string special_terms is rejected
+== 6 phone numbers are only ever stored as v1: ciphertext ==
+  ok  the stored phone carries the v1: prefix
+  ok  the plaintext number is not stored
+  ok  the ciphertext decrypts back
+  ok  the display mask hides the middle digits
+== 7 logging never echoes a credential ==
+  ok  the credential is masked in the log stream
+  ok  the mask itself is visible
+== 8 scope: another organisation cannot read the handover ==
+  ok  a cross-organisation actor is refused
+
+OFFLINE CHECKS OK (26 checks)
+
+offline-checks exit=0

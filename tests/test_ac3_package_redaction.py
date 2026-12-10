@@ -32,14 +32,16 @@ def test_package_has_no_commercial_keys_or_text(client):
     body = client.get(f"/api/v1/handovers/{handover_id}", headers=headers()).json()
     package = body["package"]
 
+    # Keys are checked against the whole forbidden list; free text goes through
+    # the same guard the assembler uses (full commercial phrases only), so a
+    # legitimate company name containing a short word is not a failure.
     lowered = tuple(term.lower() for term in FORBIDDEN_COMMERCIAL_KEYS)
     for path, key, value in walk_keys(package):
         assert not any(term in key.lower() for term in lowered), path
-        if isinstance(value, str):
-            assert not any(term in value.lower() for term in lowered), path
+    assert_no_commercial_terms(package)
 
     serialised = json.dumps(package, ensure_ascii=False).lower()
-    for term in ("floor_price", "base_price", "discount", "rebate", "底价", "让利", "返点"):
+    for term in ("floor_price", "base_price", "discount_rate", "rebate_rate", "底价", "让利", "返点"):
         assert term not in serialised
 
 
@@ -106,3 +108,46 @@ def test_intake_text_carrying_a_commercial_term_is_refused(client):
     )
     assert response.status_code == 422, response.text
     assert response.json()["error"]["code"] == "intake_invalid"
+
+
+def test_a_legitimate_company_name_with_a_short_term_is_accepted():
+    """A real company may be called 折扣俱乐部; that is not a leak."""
+
+    package = {
+        "company": {
+            "company_name": "折扣俱乐部 Discount Club（虚构）",
+            "industry": "文创设计",
+        },
+        "advisor_note": {"text": "客户提到门店常年有折扣活动，希望入驻后一起做联名。"},
+        "contract_summary": {"contract_no": "HT-2027-0041", "rent_free_days": 30},
+    }
+    assert_no_commercial_terms(package)  # must not raise
+
+
+def test_a_bare_short_word_in_a_value_is_not_a_leak():
+    for value in ("折扣", "discount", "rebate", "Rebate policy", "会员折扣体系"):
+        assert_no_commercial_terms({"advisor_note": {"text": value}})
+
+
+def test_a_full_commercial_phrase_in_a_value_is_still_refused():
+    for value in (
+        "底价 42 万",
+        "让利 8%",
+        "返点 2 个点",
+        "折扣率 0.08",
+        "折扣 8 折",
+        "floor price 420000",
+        "discount rate 0.08",
+        "concession rate 8%",
+        "commission rate 3%",
+    ):
+        with pytest.raises(PackageRedactionError):
+            assert_no_commercial_terms({"advisor_note": {"text": value}})
+
+
+def test_a_forbidden_key_is_refused_even_with_an_innocent_value():
+    for key in ("floor_price", "discount_rate", "rebate", "底价", "让利"):
+        with pytest.raises(PackageRedactionError):
+            assert_no_commercial_terms({"contract_summary": {key: "n/a"}})
+        with pytest.raises(PackageRedactionError):
+            assert_no_commercial_terms({"pricing": [{"nested": {key: 1}}]})

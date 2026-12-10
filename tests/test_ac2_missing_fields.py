@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 from helpers import (
     COMPLETE_INTAKE,
     MANAGER_A,
@@ -162,3 +164,48 @@ def test_events_can_arrive_with_a_partial_intake(client):
         "access_card_count",
         "special_terms",
     ]
+
+
+def test_special_terms_has_exactly_three_states(client):
+    """blank = missing, non-string = 422, "无" = a real answer."""
+
+    # 1) blank counts as missing (a distinct contract per case: one handover
+    #    per contract, so reusing CONTRACT_A would be absorbed as a duplicate)
+    for blank in ("", "   ", None):
+        intake = dict(COMPLETE_INTAKE)
+        intake["special_terms"] = blank
+        handover_id = create_handover(client, intake=intake, contract_id=uuid.uuid4())
+        body = fetch(client, handover_id)
+        assert body["missing_fields"] == ["special_terms"], blank
+
+    # 2) a non-string is refused at the door
+    handover_id = create_handover(client)
+    refused = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json={"special_terms": 123},
+        headers=headers(),
+    )
+    # rejected at the request-model boundary (FastAPI's own 422 envelope)
+    assert refused.status_code == 422, refused.text
+    assert "special_terms" in refused.text
+
+    # 3) "无" is a legitimate answer and clears the gap
+    accepted = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json={"special_terms": "无"},
+        headers=headers(),
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert "special_terms" not in accepted.json()["missing_fields"]
+    assert accepted.json()["intake"]["special_terms"] == "无"
+
+
+def test_special_terms_is_checked_in_the_canonical_position(client):
+    intake = {
+        "move_in_date": "2027-01-05",
+        "on_site_contact": {"name": "陈晓帆", "title": "行政经理", "phone": "13900001001"},
+        "headcount": 36,
+        "access_card_count": 30,
+    }
+    handover_id = create_handover(client, intake=intake, contract_id=uuid.uuid4())
+    assert fetch(client, handover_id)["missing_fields"] == ["special_terms"]

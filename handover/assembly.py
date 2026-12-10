@@ -1,20 +1,28 @@
 """Assembles the handover package (JSON snapshot) from source modules.
 
-Two rules drive the shape of this module:
+Three rules drive the shape of this module:
 
 * the contract summary is built from an **allowlist** of fields, so new
   commercial columns added by the contract module cannot leak in;
-* every package is scanned for bottom-price / concession terms before it is
-  written, which turns a silent leak into a hard failure.
+* every package is scanned before it is written: a forbidden **key name** is
+  refused outright (the barrier a structured leak cannot pass), while a free
+  text **value** is only refused when it carries a full commercial phrase, so
+  a legitimate company name such as "折扣俱乐部" is not rejected.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from .constants import CONTRACT_SUMMARY_KEYS, FORBIDDEN_COMMERCIAL_KEYS, SCHEMA_VERSION
+from .constants import (
+    CONTRACT_SUMMARY_KEYS,
+    FORBIDDEN_COMMERCIAL_KEYS,
+    FORBIDDEN_VALUE_PATTERNS,
+    SCHEMA_VERSION,
+)
 from .crypto import PhoneCipher
 from .errors import PackageRedactionError
 from .ports import SourceDirectory
@@ -33,19 +41,39 @@ def _iter_pairs(value: Any, path: str = "$") -> Iterator[tuple[str, str, Any]]:
             yield from _iter_pairs(item, f"{path}[{index}]")
 
 
+def _value_patterns() -> tuple[re.Pattern[str], ...]:
+    """Compile the free-text rules once (module import time)."""
+
+    return tuple(
+        re.compile(pattern, re.IGNORECASE) for pattern in FORBIDDEN_VALUE_PATTERNS
+    )
+
+
+_VALUE_PATTERNS = _value_patterns()
+
+
 def assert_no_commercial_terms(package: dict[str, Any]) -> None:
-    """Raise when a bottom price, concession rate or rebate slipped into a package."""
+    """Raise when a bottom price or a concession rate slipped into a package.
+
+    Two different matching rules on purpose:
+
+    * **keys** are matched against the full forbidden list, substring and
+      case-insensitive, because a field name is unambiguous: ``floor_price``,
+      ``discount_rate`` and ``底价`` are leaks wherever they appear;
+    * **string values** are matched against full commercial phrases only, so
+      a legitimate company name such as ``折扣俱乐部 Discount Club`` or a
+      note that merely mentions ``折扣`` is accepted, while ``底价 42 万``
+      and ``discount rate 0.08`` are still refused.
+    """
 
     lowered = tuple(term.lower() for term in FORBIDDEN_COMMERCIAL_KEYS)
     for path, key, value in _iter_pairs(package):
         if any(term in key.lower() for term in lowered):
             raise PackageRedactionError("package contains a commercial term", path=path)
-        if isinstance(value, str):
-            haystack = value.lower()
-            if any(term in haystack for term in lowered):
-                raise PackageRedactionError(
-                    "package contains a commercial term", path=path
-                )
+        if isinstance(value, str) and any(
+            pattern.search(value) for pattern in _VALUE_PATTERNS
+        ):
+            raise PackageRedactionError("package contains a commercial term", path=path)
 
 
 def _contract_summary(raw: Any) -> dict[str, Any] | None:

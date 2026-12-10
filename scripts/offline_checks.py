@@ -1,0 +1,304 @@
+"""Zero-dependency self-check: run the core logic on an in-memory SQLite database.
+
+``pytest`` needs PostgreSQL 16 because the schema, the CHECK constraints and the
+``ON CONFLICT`` upserts are exercised against the real dialect. This script is
+the complement the reviewer asked for: it builds the same tables from the ORM
+metadata on SQLite, drives the *same* service, assembly, intake and crypto code,
+and asserts the behaviour that does not depend on PostgreSQL. Nothing outside
+the standard library plus the project requirements is used, and no environment
+variable, server or network access is required.
+
+    python scripts/offline_checks.py
+
+Exit code 0 and a final ``OFFLINE CHECKS OK (N checks)`` line mean every check
+passed. The PostgreSQL migration is untouched: this script creates its schema
+from ``handover.models.Base.metadata``, not from Alembic.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import uuid
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+# The service reads its settings from the environment at import time; give it
+# harmless local values so the module graph loads without a live database.
+os.environ.setdefault("HANDOVER_DATABASE_URL", "sqlite://")
+os.environ.setdefault("HANDOVER_PHONE_KEY", "0" * 43 + "=")
+os.environ.setdefault("APP_ENV", "test")
+os.environ.setdefault("HANDOVER_IDENTITY_MODE", "dev")
+
+from cryptography.fernet import Fernet  # noqa: E402
+from sqlalchemy import create_engine, select  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
+
+from handover.assembly import assert_no_commercial_terms, build_package  # noqa: E402
+from handover.constants import REQUIRED_INTAKE_FIELDS, SPECIAL_TERMS_NONE  # noqa: E402
+from handover.crm import StubCrmClient  # noqa: E402
+from handover.crypto import PhoneCipher  # noqa: E402
+from handover.errors import PackageRedactionError, ReplayedEventError  # noqa: E402
+from handover.intake import compute_missing, normalise_intake  # noqa: E402
+from handover.models import Base, HandoverEvent, SalesHandover  # noqa: E402
+from handover.notifications import DbRecordingNotifier  # noqa: E402
+from handover.ports import FixtureDirectory  # noqa: E402
+from handover.security import Actor, require_scope  # noqa: E402
+from handover.service import EventRequest, HandoverService  # noqa: E402
+
+CHECKS = 0
+
+
+def check(label: str, condition: bool, detail: str = "") -> None:
+    """One assertion with a readable failure message."""
+
+    global CHECKS
+    if not condition:
+        raise AssertionError(f"{label} failed{(': ' + detail) if detail else ''}")
+    CHECKS += 1
+    print(f"  ok  {label}")
+
+
+def make_session() -> Session:
+    """A fresh in-memory database with the ORM schema and no server default."""
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    Base.metadata.create_all(engine)
+    return Session(engine, expire_on_commit=False)
+
+
+def service_for(session: Session, cipher: PhoneCipher) -> HandoverService:
+    return HandoverService(
+        session,
+        directory=FixtureDirectory(REPO_ROOT / "fixtures"),
+        cipher=cipher,
+        notifier=DbRecordingNotifier(),
+        crm_client=StubCrmClient("ok"),
+    )
+
+
+def signed_event(
+    *,
+    event_id: uuid.UUID | None = None,
+    contract_id: uuid.UUID | None = None,
+    intake: dict | None = None,
+    event_type: str = "sales.contract_signed",
+    org_id: uuid.UUID | None = None,
+    signature: str | None = None,
+) -> EventRequest:
+    payload: dict = {
+        "contract_id": str(contract_id or uuid.uuid4()),
+        "lead_id": str(uuid.uuid4()),
+        "site_id": str(uuid.uuid4()),
+        "sales_rep_id": str(uuid.uuid4()),
+    }
+    if intake is not None:
+        payload["intake"] = intake
+    return EventRequest(
+        event_id=event_id or uuid.uuid4(),
+        event_type=event_type,
+        org_id=org_id or uuid.uuid4(),
+        payload=payload,
+        occurred_at=datetime(2026, 12, 1, 2, 30, tzinfo=timezone.utc),
+        signature=signature,
+    )
+
+
+def main() -> int:
+    cipher = PhoneCipher(Fernet.generate_key().decode())
+
+    print("== 1 idempotency: one handover per contract, one row per event ==")
+    session = make_session()
+    service = service_for(session, cipher)
+    contract_id = uuid.uuid4()
+    request = signed_event(contract_id=contract_id)
+    first = service.handle_event(request)
+    check("first delivery creates the handover", first.created is True and first.outcome == "created")
+    replay = service.handle_event(signed_event(contract_id=contract_id))
+    check(
+        "a second event for the same contract is absorbed",
+        replay.created is False and replay.outcome == "duplicate_contract",
+        replay.outcome,
+    )
+    check(
+        "exactly one handover row exists",
+        session.execute(select(SalesHandover)).scalars().all().__len__() == 1,
+    )
+    session.close()
+
+    print("== 2 durable replay: the signature fingerprint survives the cache ==")
+    session = make_session()
+    service = service_for(session, cipher)
+    fingerprint = "a" * 64
+    service.handle_event(signed_event(signature=fingerprint))
+    stored = session.execute(select(HandoverEvent.signature)).scalars().all()
+    check("the signature is persisted on the inbox row", fingerprint in stored)
+    try:
+        service.handle_event(signed_event(signature=fingerprint))
+    except ReplayedEventError as exc:
+        check("a replayed signature is refused from the database", exc.status_code == 409)
+    else:
+        check("a replayed signature is refused from the database", False, "no error raised")
+    session.close()
+
+    print("== 3 state machine: claim once, then the contract is voided ==")
+    session = make_session()
+    service = service_for(session, cipher)
+    org_id = uuid.uuid4()
+    site_id = uuid.uuid4()
+    manager = Actor(actor_id=uuid.uuid4(), role="member_manager", org_id=org_id, site_ids=frozenset({site_id}), via="dev")
+    intake = {
+        "move_in_date": "2027-01-05",
+        "on_site_contact": {"name": "陈晓帆", "title": "行政经理", "phone": "13900001001"},
+        "headcount": 36,
+        "access_card_count": 30,
+        "special_terms": "无",
+    }
+    request = EventRequest(
+        event_id=uuid.uuid4(),
+        event_type="sales.contract_signed",
+        org_id=org_id,
+        payload={
+            "contract_id": str(uuid.uuid4()),
+            "lead_id": str(uuid.uuid4()),
+            "site_id": str(site_id),
+            "sales_rep_id": str(uuid.uuid4()),
+            "intake": intake,
+        },
+        occurred_at=datetime(2026, 12, 1, 2, 30, tzinfo=timezone.utc),
+    )
+    created = service.handle_event(request)
+    check("a complete intake leaves nothing missing", created.handover.missing_fields == [])
+    claimed = service.claim(created.handover.id, manager)
+    check("the member manager claims it", claimed.handover.status == "claimed")
+    check("a claimed handover is complete", claimed.handover.is_complete is True)
+    again = service.claim(created.handover.id, manager)
+    check(
+        "the same manager re-claiming is idempotent",
+        again.outcome == "already_claimed_by_actor",
+        again.outcome,
+    )
+    rival = Actor(
+        actor_id=uuid.uuid4(),
+        role="member_manager",
+        org_id=org_id,
+        site_ids=frozenset({site_id}),
+        via="dev",
+    )
+    try:
+        service.claim(created.handover.id, rival)
+    except Exception as exc:  # InvalidTransition
+        check(
+            "another manager cannot steal the claim",
+            getattr(exc, "status_code", None) == 409,
+            type(exc).__name__,
+        )
+    else:
+        check("another manager cannot steal the claim", False, "the rival claim succeeded")
+    voided = service.handle_event(
+        EventRequest(
+            event_id=uuid.uuid4(),
+            event_type="sales.contract_voided",
+            org_id=org_id,
+            payload={"contract_id": str(created.handover.contract_id), "reason": "客户撤销签署"},
+        )
+    )
+    check("voiding the contract cancels the handover", voided.handover.status == "cancelled")
+    session.close()
+
+    print("== 4 redaction: keys always, free text only on a full phrase ==")
+    try:
+        assert_no_commercial_terms({"contract_summary": {"floor_price_cents": 420000}})
+    except PackageRedactionError:
+        check("a forbidden key is refused", True)
+    else:
+        check("a forbidden key is refused", False)
+    assert_no_commercial_terms(
+        {
+            "company": {"company_name": "折扣俱乐部 Discount Club（虚构）"},
+            "advisor_note": {"text": "客户提到门店常年有折扣活动。"},
+        }
+    )
+    check("a legitimate company name containing a short term is accepted", True)
+    try:
+        assert_no_commercial_terms({"advisor_note": {"text": "底价 42 万，让利 8%"}})
+    except PackageRedactionError:
+        check("a full commercial phrase in free text is still refused", True)
+    else:
+        check("a full commercial phrase in free text is still refused", False)
+
+    print("== 5 missing_fields: fixed order and the special_terms three states ==")
+    check("all five fields are missing for an empty form", compute_missing(None) == list(REQUIRED_INTAKE_FIELDS))
+    check("the order is canonical", list(REQUIRED_INTAKE_FIELDS) == ["move_in_date", "on_site_contact", "headcount", "access_card_count", "special_terms"])
+    partial = dict(intake)
+    partial.pop("special_terms")
+    check("a blank special_terms counts as missing", compute_missing(partial) == ["special_terms"])
+    partial["special_terms"] = SPECIAL_TERMS_NONE
+    check("special_terms = 无 is a legitimate answer", compute_missing(partial) == [])
+    try:
+        normalise_intake({"special_terms": 123}, cipher)
+    except Exception as exc:
+        check("a non-string special_terms is rejected", getattr(exc, "status_code", None) == 422)
+    else:
+        check("a non-string special_terms is rejected", False)
+
+    print("== 6 phone numbers are only ever stored as v1: ciphertext ==")
+    stored_form = normalise_intake(intake, cipher)
+    ciphertext = stored_form["on_site_contact"]["phone_ciphertext"]
+    check("the stored phone carries the v1: prefix", ciphertext.startswith("v1:"))
+    check("the plaintext number is not stored", "13900001001" not in ciphertext)
+    check("the ciphertext decrypts back", cipher.decrypt(ciphertext) == "13900001001")
+    check("the display mask hides the middle digits", cipher.mask("13900001001") == "139****1001")
+
+    print("== 7 logging never echoes a credential ==")
+    from handover.logging_utils import install_secret_masking, register_secret
+
+    install_secret_masking()
+    register_secret("offline-check-key")
+    records: list[str] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    logger = logging.getLogger("handover.offline")
+    handler = Capture()
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.info("token=%s", "offline-check-key")
+    logger.removeHandler(handler)
+    check("the credential is masked in the log stream", all("offline-check-key" not in line for line in records))
+    check("the mask itself is visible", any("***" in line for line in records))
+
+    print("== 8 scope: another organisation cannot read the handover ==")
+    from handover.errors import ForbiddenError
+
+    stranger = Actor(actor_id=uuid.uuid4(), role="sales_admin", org_id=uuid.uuid4(), site_ids=frozenset(), via="dev")
+    try:
+        require_scope(stranger, org_id=org_id, site_id=site_id)
+    except ForbiddenError:
+        check("a cross-organisation actor is refused", True)
+    else:
+        check("a cross-organisation actor is refused", False)
+
+    print("")
+    print(f"OFFLINE CHECKS OK ({CHECKS} checks)")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except AssertionError as error:
+        print(f"OFFLINE CHECKS FAILED: {error}")
+        raise SystemExit(1)
