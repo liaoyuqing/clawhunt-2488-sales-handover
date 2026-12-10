@@ -1,0 +1,16 @@
+== rerun from remote tarball (HEAD d048401) ==
+files: 45
+== clean run from anonymous codeload tarball ==
+tarball: codeload.github.com/liaoyuqing/clawhunt-2488-sales-handover tar.gz refs/heads/main
+files in tree: 79
+venv exit=0
+pip install exit=0
+No broken requirements found.
+pip check exit=0
+db created
+INFO  [alembic.runtime.migration] Running upgrade  -> 20261210_0001, sales_handovers, event inbox and notification ledg
+er
+alembic upgrade exit=0
+..............................................................           [100%]
+62 passed in 14.91s
+PYTEST EXIT=0
