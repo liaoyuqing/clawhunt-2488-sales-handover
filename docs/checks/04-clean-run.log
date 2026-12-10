@@ -1,0 +1,47 @@
+== clean run from anonymous codeload tarball ==
+tarball: codeload.github.com/liaoyuqing/clawhunt-2488-sales-handover tar.gz refs/heads/main
+files in tree: 79
+drop+create database handover_2488_clean: ok
+step1 exit=0
+No broken requirements found.
+step2 pip check exit=0
+ 
+INFO  [alembic.runtime.migration] Running upgrade  -> 20261210_0001, sales_handovers, event inbox and notification ledg
+er
+step3 alembic upgrade head exit=0
+ 
+20261210_0001 (head)
+step4 alembic current exit=0
+ 
+INFO  [alembic.runtime.migration] Running downgrade 20261210_0001 -> , sales_handovers, event inbox and notification le
+dger
+step5 alembic downgrade base exit=0
+ 
+INFO  [alembic.runtime.migration] Running upgrade  -> 20261210_0001, sales_handovers, event inbox and notification ledg
+er
+step6 alembic upgrade head (rebuild) exit=0
+..............................................................           [100%]
+62 passed in 9.17s
+step7 pytest exit=0
+..............................................................           [100%]
+62 passed in 11.18s
+step8 pytest (second run, proves fixtures are repeatable) exit=0
+files in tree (excluding .venv): 79
+---- repeatability: truncate and rerun ----
+truncated 3 tables
+..............................................................           [100%]
+62 passed in 11.83s
+step9 pytest exit=0
+files in tree (excluding .venv/__pycache__/.pytest_cache/.git): 44
+---- HTTP smoke on the clean tree ----
+truncated 3 tables
+[201] POST /api/v1/events (signed)
+    {'outcome': 'created', 'created': True, 'handover_id': '0e48f4fa-64e0-4389-a41c-b5276f82b2fc'}
+[200] POST /api/v1/events (replay)
+[200] GET /api/v1/handovers/{id}
+[200] POST /api/v1/handovers/{id}/claim
+[200] GET /api/v1/handovers?status=claimed
+[200] POST /api/v1/events (contract_voided)
+SMOKE OK
+smoke exit=0
+(further identical-shape payload lines omitted: 5)
