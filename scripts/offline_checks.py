@@ -62,6 +62,7 @@ from handover.constants import REQUIRED_INTAKE_FIELDS, SPECIAL_TERMS_NONE  # noq
 from handover.crm import StubCrmClient  # noqa: E402
 from handover.crypto import PhoneCipher  # noqa: E402
 from handover.errors import PackageRedactionError, ReplayedEventError  # noqa: E402
+from handover.errors import ForeignIdentifierError, NotFoundError  # noqa: E402
 from handover.intake import compute_missing, normalise_intake  # noqa: E402
 from handover.sanitise import MAX_SPECIAL_TERMS_LENGTH  # noqa: E402
 from handover.models import Base, HandoverEvent, SalesHandover  # noqa: E402
@@ -117,18 +118,19 @@ def signed_event(
     payload: dict | None = None,
 ) -> EventRequest:
     if payload is None:
-        payload = {
-            "contract_id": str(contract_id or uuid.uuid4()),
-            "lead_id": str(uuid.uuid4()),
-            "site_id": str(uuid.uuid4()),
-            "sales_rep_id": str(uuid.uuid4()),
-        }
+        contract = contract_id or uuid.uuid4()
+        payload = {"contract_id": str(contract)}
         if intake is not None:
             payload["intake"] = intake
+    if org_id is None:
+        # Same contract, same tenant: the fixture records the first caller as
+        # the owner, so a stable derivation keeps the checks deterministic.
+        named = (payload or {}).get("contract_id")
+        org_id = uuid.uuid5(uuid.NAMESPACE_URL, f"offline-org:{named}") if named else uuid.uuid4()
     return EventRequest(
         event_id=event_id or uuid.uuid4(),
         event_type=event_type,
-        org_id=org_id or uuid.uuid4(),
+        org_id=org_id,
         payload=payload,
         occurred_at=datetime(2026, 12, 1, 2, 30, tzinfo=timezone.utc),
         signature=signature,
@@ -176,8 +178,6 @@ def main() -> int:
     session = make_session()
     service = service_for(session, cipher)
     org_id = uuid.uuid4()
-    site_id = uuid.uuid4()
-    manager = Actor(actor_id=uuid.uuid4(), role="member_manager", org_id=org_id, site_ids=frozenset({site_id}), via="dev")
     intake = {
         "move_in_date": "2027-01-05",
         "on_site_contact": {"name": "陈晓帆", "title": "行政经理", "phone": "13900001001"},
@@ -189,17 +189,21 @@ def main() -> int:
         event_id=uuid.uuid4(),
         event_type="sales.contract_signed",
         org_id=org_id,
-        payload={
-            "contract_id": str(uuid.uuid4()),
-            "lead_id": str(uuid.uuid4()),
-            "site_id": str(site_id),
-            "sales_rep_id": str(uuid.uuid4()),
-            "intake": intake,
-        },
+        payload={"contract_id": str(uuid.uuid4())},
         occurred_at=datetime(2026, 12, 1, 2, 30, tzinfo=timezone.utc),
     )
     created = service.handle_event(request)
-    check("a complete intake leaves nothing missing", created.handover.missing_fields == [])
+    check("the event leaves the whole form missing", created.handover.missing_fields == list(REQUIRED_INTAKE_FIELDS))
+    admin = Actor(actor_id=uuid.uuid4(), role="sales_admin", org_id=org_id, site_ids=frozenset(), via="dev")
+    filled = service.submit_intake(created.handover.id, admin, intake)
+    check("a complete supplement leaves nothing missing", filled.handover.missing_fields == [])
+    manager = Actor(
+        actor_id=uuid.uuid4(),
+        role="member_manager",
+        org_id=org_id,
+        site_ids=frozenset({created.handover.site_id}),
+        via="dev",
+    )
     claimed = service.claim(created.handover.id, manager)
     check("the member manager claims it", claimed.handover.status == "claimed")
     check("a claimed handover is complete", claimed.handover.is_complete is True)
@@ -213,7 +217,7 @@ def main() -> int:
         actor_id=uuid.uuid4(),
         role="member_manager",
         org_id=org_id,
-        site_ids=frozenset({site_id}),
+        site_ids=frozenset({created.handover.site_id}),
         via="dev",
     )
     try:
@@ -346,6 +350,8 @@ def main() -> int:
     print("== 9a scope: another organisation cannot read the handover ==")
     from handover.errors import ForbiddenError
 
+    org_id = uuid.uuid4()
+    site_id = uuid.uuid4()
     stranger = Actor(actor_id=uuid.uuid4(), role="sales_admin", org_id=uuid.uuid4(), site_ids=frozenset(), via="dev")
     try:
         require_scope(stranger, org_id=org_id, site_id=site_id)
@@ -418,6 +424,68 @@ def main() -> int:
         json.dumps(leaky.payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest())
     check("a legitimate company name survives", row.payload["company"]["company_name"] == "折扣俱乐部 Discount Club（虚构）")
+    session.close()
+
+    print("== 11 the event is a trigger: identifiers only, tenant checked ==")
+    from handover.routing import routing_for_signed
+
+    session = make_session()
+    service = service_for(session, cipher)
+    org = uuid.UUID("11111111-1111-4111-8111-111111111111")
+    other_org = uuid.UUID("11111111-1111-4111-8111-111111111119")
+    contract = uuid.UUID("44444444-4444-4444-8444-444444444441")
+    forged = EventRequest(
+        event_id=uuid.uuid4(),
+        event_type="sales.contract_signed",
+        org_id=org,
+        payload={
+            "contract_id": str(contract),
+            "sales_rep_id": str(uuid.uuid4()),
+            "intake": intake,
+            "move_in_date": "2030-12-31",
+            "on_site_contact": {"name": "入侵者", "phone": "13900002666"},
+            "company": {"company_name": "伪造企业（虚构）有限公司"},
+        },
+        occurred_at=datetime(2026, 12, 1, 2, 30, tzinfo=timezone.utc),
+    )
+    first = service.handle_event(forged)
+    dumped = json.dumps(first.handover.package, ensure_ascii=False)
+    check("a forged intake on the event is ignored", first.handover.intake is None)
+    check("every mandatory field is still missing", first.handover.missing_fields == list(REQUIRED_INTAKE_FIELDS))
+    check("the advisor comes from the contract record", str(first.handover.sales_rep_id) == "55555555-5555-4555-8555-555555555551")
+    check("no forged phone number reaches the package", "13900002666" not in dumped)
+    check("no forged company name reaches the package", "伪造企业" not in dumped)
+    check("no forged move-in date reaches the package", "2030-12-31" not in dumped)
+    routing = routing_for_signed(service.directory, org, contract)
+    check("the routing identifiers come from the contract", (str(routing.lead_id), str(routing.site_id)) == ("33333333-3333-4333-8333-333333333331", "22222222-2222-4222-8222-222222222222"))
+    try:
+        service.handle_event(signed_event(contract_id=contract, org_id=other_org))
+    except ForeignIdentifierError as exc:
+        check("another tenant naming the contract is refused", exc.status_code == 403)
+    else:
+        check("another tenant naming the contract is refused", False, "no error raised")
+    check(
+        "the refused event wrote no inbox row",
+        len(session.execute(select(HandoverEvent)).scalars().all()) == 1,
+    )
+
+    class UnknownContractDirectory(FixtureDirectory):
+        def get_contract(self, org_id, contract_id):
+            return None
+
+    blind = HandoverService(
+        session,
+        directory=UnknownContractDirectory(REPO_ROOT / "fixtures"),
+        cipher=cipher,
+        notifier=DbRecordingNotifier(),
+        crm_client=StubCrmClient("ok"),
+    )
+    try:
+        blind.handle_event(signed_event(contract_id=contract, org_id=org))
+    except NotFoundError as exc:
+        check("an unknown contract is a 404", exc.status_code == 404)
+    else:
+        check("an unknown contract is a 404", False, "no error raised")
     session.close()
 
     print("")

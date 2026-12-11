@@ -6,7 +6,6 @@ from helpers import (
     ADMIN,
     COMPLETE_INTAKE,
     CONTRACT_B,
-    LEAD_B,
     MANAGER_A,
     MANAGER_B,
     ORG_OTHER,
@@ -117,7 +116,7 @@ def test_list_rejects_an_unknown_status(client):
 
 
 def test_sales_rep_only_sees_their_own_handovers(client):
-    create_handover(client, contract_id=CONTRACT_B, lead_id=LEAD_B, sales_rep_id=REP_B)
+    create_handover(client, contract_id=CONTRACT_B)
     create_handover(client)
 
     mine = client.get(

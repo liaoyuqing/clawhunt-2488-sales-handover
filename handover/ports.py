@@ -43,10 +43,16 @@ class ContractSnapshot:
     """Full contract record as owned by the sales/contract module.
 
     ``floor_price_cents`` and ``discount_rate`` are commercial terms that must
-    never reach the handover package.
+    never reach the handover package. ``lead_id``, ``site_id`` and
+    ``sales_rep_id`` are the identifiers the contract points at: they are part
+    of the contract record, which is why an event only has to name the contract
+    and the handover can still resolve its lead, site and advisor.
     """
 
     contract_id: uuid.UUID
+    lead_id: uuid.UUID
+    site_id: uuid.UUID
+    sales_rep_id: uuid.UUID
     contract_no: str
     spaces: list[SpaceUnit]
     start_date: date
@@ -94,7 +100,27 @@ class AdvisorNoteBook(Protocol):
     def get_note(self, org_id: uuid.UUID, lead_id: uuid.UUID) -> AdvisorNote | None: ...
 
 
-class SourceDirectory(CompanyDirectory, ContactBook, ContractBook, VisitBook, AdvisorNoteBook, Protocol):
+class OrgDirectory(Protocol):
+    """Tenant check for identifiers that belong to another module.
+
+    ``org_of`` answers the owning organisation from the CRM tenant tables, or
+    ``None`` when the identifier is unknown to this deployment. Both answers
+    matter: an unknown id and a foreign id are refused alike, and neither is
+    ever written onto a handover.
+    """
+
+    def org_of(self, kind: str, identifier: uuid.UUID) -> uuid.UUID | None: ...
+
+
+class SourceDirectory(
+    CompanyDirectory,
+    ContactBook,
+    ContractBook,
+    VisitBook,
+    AdvisorNoteBook,
+    OrgDirectory,
+    Protocol,
+):
     """All read ports this module needs, bundled for one dependency."""
 
 
@@ -119,20 +145,43 @@ def _seed(value: str) -> int:
     return int(uuid.uuid5(uuid.NAMESPACE_URL, value).int % 10_000)
 
 
+#: Namespace for the identifiers the fixture invents for an unknown contract.
+_FIXTURE_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-handover-fixture")
+
+
 class FixtureDirectory:
     """Stub adapter backed by ``fixtures/seed.json``.
 
     Unknown identifiers fall back to a deterministic synthetic record derived
-    from the id, which keeps tests readable without a live CRM. Every phone
-    number produced here is fictional.
+    from the id, which keeps tests readable without a live CRM, and the fixture
+    records the first tenant that references a synthetic id as its owner.
+    Every phone number produced here is fictional.
     """
 
     def __init__(self, fixture_dir: str | Path | None = None) -> None:
         self._seed: dict[str, Any] = {}
+        self._owners: dict[tuple[str, str], uuid.UUID] = {}
         if fixture_dir is not None:
             path = Path(fixture_dir) / "seed.json"
             if path.exists():
                 self._seed = json.loads(path.read_text(encoding="utf-8"))
+        for key, value in self._seed.get("owners", {}).items():
+            kind, _, identifier = key.partition(":")
+            self._owners[(kind, identifier)] = uuid.UUID(value)
+
+    # -- tenant check --------------------------------------------------
+    def org_of(self, kind: str, identifier: uuid.UUID) -> uuid.UUID | None:
+        return self._owners.get((kind, str(identifier)))
+
+    def _owned(self, org_id: uuid.UUID, kind: str, identifier: uuid.UUID) -> None:
+        """Attribute a synthetic id to the tenant that first asked for it.
+
+        A production adapter reads the owner from the CRM tenant tables; the
+        fixture cannot, so first reference wins and a later reference from
+        another tenant is a mismatch. A seeded owner is never overwritten.
+        """
+
+        self._owners.setdefault((kind, str(identifier)), org_id)
 
     # -- companies -----------------------------------------------------
     def get_company(self, org_id: uuid.UUID, lead_id: uuid.UUID) -> CompanyProfile:
@@ -165,10 +214,20 @@ class FixtureDirectory:
     def get_contract(
         self, org_id: uuid.UUID, contract_id: uuid.UUID
     ) -> ContractSnapshot:
+        """The contract record, with the identifiers that hang off it.
+
+        Deliberately not filtered by ``org_id``: the fixture hands back what it
+        knows so that the tenant guard, not an accidentally empty query, is what
+        refuses a foreign contract. A production adapter scopes the read too.
+        """
+
         raw = self._seed.get("contracts", {}).get(str(contract_id))
         if raw:
             return ContractSnapshot(
                 contract_id=contract_id,
+                lead_id=uuid.UUID(raw["lead_id"]),
+                site_id=uuid.UUID(raw["site_id"]),
+                sales_rep_id=uuid.UUID(raw["sales_rep_id"]),
                 contract_no=raw["contract_no"],
                 spaces=[SpaceUnit(**space) for space in raw["spaces"]],
                 start_date=date.fromisoformat(raw["start_date"]),
@@ -182,8 +241,21 @@ class FixtureDirectory:
             )
         seed = _seed(f"contract:{contract_id}")
         start = date(2027, 1 + seed % 12, 1)
+        lead_id = uuid.uuid5(_FIXTURE_NAMESPACE, f"lead:{contract_id}")
+        site_id = uuid.uuid5(_FIXTURE_NAMESPACE, f"site:{contract_id}")
+        sales_rep_id = uuid.uuid5(_FIXTURE_NAMESPACE, f"rep:{contract_id}")
+        for kind, identifier in (
+            ("contract", contract_id),
+            ("lead", lead_id),
+            ("site", site_id),
+            ("sales_rep", sales_rep_id),
+        ):
+            self._owned(org_id, kind, identifier)
         return ContractSnapshot(
             contract_id=contract_id,
+            lead_id=lead_id,
+            site_id=site_id,
+            sales_rep_id=sales_rep_id,
             contract_no=f"HT-2027-{seed:04d}",
             spaces=[SpaceUnit(unit_code=f"B{seed % 9 + 1}-{(seed % 30) + 1:02d}", workstations=seed % 20 + 4)],
             start_date=start,

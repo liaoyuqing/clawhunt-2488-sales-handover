@@ -21,6 +21,9 @@ REP_A = uuid.UUID("55555555-5555-4555-8555-555555555551")
 REP_B = uuid.UUID("55555555-5555-4555-8555-555555555552")
 MANAGER_A = uuid.UUID("66666666-6666-4666-8666-666666666661")
 MANAGER_B = uuid.UUID("66666666-6666-4666-8666-666666666662")
+#: Owned by ORG_OTHER: a valid manager and a valid advisor, one tenant over.
+MANAGER_OTHER = uuid.UUID("66666666-6666-4666-8666-666666666669")
+REP_OTHER = uuid.UUID("55555555-5555-4555-8555-555555555559")
 ADMIN = uuid.UUID("77777777-7777-4777-8777-777777777771")
 
 # The event entry point is authenticated with an HMAC signature over the raw
@@ -85,21 +88,20 @@ def signed_event(
     *,
     event_id: uuid.UUID | None = None,
     contract_id: uuid.UUID = CONTRACT_A,
-    lead_id: uuid.UUID = LEAD_A,
-    site_id: uuid.UUID = SITE_A,
-    sales_rep_id: uuid.UUID = REP_A,
-    intake: dict[str, Any] | None = None,
     org: uuid.UUID = ORG,
     occurred_at: str = "2026-12-01T02:30:00+00:00",
+    payload_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "contract_id": str(contract_id),
-        "lead_id": str(lead_id),
-        "site_id": str(site_id),
-        "sales_rep_id": str(sales_rep_id),
-    }
-    if intake is not None:
-        payload["intake"] = intake
+    """A signed-contract event: the contract id, and nothing else.
+
+    ``payload_extra`` is only used by the tests that prove an extra field is
+    ignored or refused; production traffic sends the contract id alone, and
+    every business field of the package comes from the module data instead.
+    """
+
+    payload: dict[str, Any] = {"contract_id": str(contract_id)}
+    if payload_extra:
+        payload.update(payload_extra)
     return {
         "id": str(event_id or uuid.uuid4()),
         "type": "sales.contract_signed",
@@ -124,9 +126,6 @@ def void_event(
         "occurred_at": "2026-12-03T02:00:00+00:00",
         "payload": {
             "contract_id": str(contract_id),
-            "lead_id": str(LEAD_A),
-            "site_id": str(SITE_A),
-            "sales_rep_id": str(REP_A),
             "reason": reason,
         },
     }
@@ -147,7 +146,37 @@ def post_event(
     )
 
 
-def create_handover(client, **kwargs):
-    response = post_event(client, signed_event(**kwargs))
+def supplement(
+    client,
+    handover_id,
+    intake: dict[str, Any],
+    *,
+    actor: uuid.UUID = ADMIN,
+    role: str = "sales_admin",
+):
+    """Fill in the move-in form; the advisor (or an admin) does this, not the event."""
+
+    response = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json=intake,
+        headers=headers(actor, role),
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def create_handover(
+    client,
+    *,
+    contract_id: uuid.UUID = CONTRACT_A,
+    intake: dict[str, Any] | None = None,
+    org: uuid.UUID = ORG,
+):
+    """Trigger the handover from a signed event, then optionally supplement it."""
+
+    response = post_event(client, signed_event(contract_id=contract_id, org=org))
     assert response.status_code == 201, response.text
-    return response.json()["handover_id"]
+    handover_id = response.json()["handover_id"]
+    if intake is not None:
+        supplement(client, handover_id, intake)
+    return handover_id

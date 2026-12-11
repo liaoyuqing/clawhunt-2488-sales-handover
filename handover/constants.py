@@ -31,6 +31,14 @@ EVENT_CONTRACT_VOIDED: Final = "sales.contract_voided"
 EVENT_CONTRACT_CANCELLED_ALIAS: Final = "sales.contract_cancelled"
 VOID_EVENT_TYPES: Final = (EVENT_CONTRACT_VOIDED, EVENT_CONTRACT_CANCELLED_ALIAS)
 
+# The signed event is a *trigger*, not a data source: its body may name the
+# contract and nothing else. Every business field of the package (enterprise
+# profile, contacts, contract summary, visit records, advisor note, move-in
+# form) and every other identifier (lead, site, advisor) is read from this
+# module's own data source, so a value put on the event can never prefill the
+# package. The replay keys (event id / occurred-at) live on the envelope.
+EVENT_ROUTING_FIELDS: Final = ("contract_id",)
+
 # Mandatory move-in fields. Order matters: ``missing_fields`` is reported in
 # this canonical order so that the same input always produces the same list.
 REQUIRED_INTAKE_FIELDS: Final = (

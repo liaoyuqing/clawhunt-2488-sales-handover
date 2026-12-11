@@ -24,6 +24,7 @@ from .constants import (
     CRM_PENDING,
     CRM_SYNCED,
     EVENT_CONTRACT_SIGNED,
+    EVENT_ROUTING_FIELDS,
     NOTIFICATION_AUDIENCE_ADVISOR,
     NOTIFICATION_AUDIENCE_MANAGER_GROUP,
     NOTIFICATION_HANDOVER_CREATED,
@@ -51,6 +52,7 @@ from .intake import compute_missing, normalise_intake
 from .models import HandoverEvent, SalesHandover
 from .notifications import Notifier
 from .ports import SourceDirectory
+from .routing import Routing, assert_owned, routing_for_signed
 from .upsert import insert_ignore
 from .security import (
     ROLE_MEMBER_MANAGER,
@@ -111,7 +113,13 @@ class HandoverService:
     # events
     # ------------------------------------------------------------------
     def handle_event(self, request: EventRequest) -> HandoverResult:
-        """Consume one event; replaying the same event or contract is a no-op."""
+        """Consume one event; replaying the same event or contract is a no-op.
+
+        The body is read exactly once, by :meth:`_identifiers`, and it may only
+        name the contract. The tenant guard runs before the inbox row is
+        written, so a refused event leaves nothing behind and can be corrected
+        and replayed under the same event id.
+        """
 
         event_type = request.event_type.strip()
         if event_type != EVENT_CONTRACT_SIGNED and event_type not in VOID_EVENT_TYPES:
@@ -123,14 +131,32 @@ class HandoverService:
                 event_id=str(request.event_id),
             )
 
-        contract_id = self._uuid(request.payload.get("contract_id"), "contract_id")
+        identifiers = self._identifiers(request.payload)
+        contract_id = self._uuid(identifiers.get("contract_id"), "contract_id")
+
+        routing: Routing | None = None
+        if event_type == EVENT_CONTRACT_SIGNED:
+            routing = routing_for_signed(self.directory, request.org_id, contract_id)
+
         inbox_id = self._record_event(request, contract_id)
         if inbox_id is None:
             return self._replay(request)
 
-        if event_type == EVENT_CONTRACT_SIGNED:
-            return self._on_signed(request, contract_id, inbox_id)
+        if routing is not None:
+            return self._on_signed(request, routing, inbox_id)
         return self._on_voided(request, contract_id, inbox_id)
+
+    @staticmethod
+    def _identifiers(payload: dict[str, Any]) -> dict[str, Any]:
+        """Project the event body onto the routing identifiers, and only those.
+
+        ``EVENT_ROUTING_FIELDS`` is one name long. A business field that a
+        sender puts on the payload is not even extracted here, which is what
+        "the package is prefilled from module data only" means in code: there
+        is no branch that could read it.
+        """
+
+        return {name: payload.get(name) for name in EVENT_ROUTING_FIELDS}
 
     def signature_seen(self, signature: str) -> bool:
         """True when this exact signed request was already consumed.
@@ -191,18 +217,24 @@ class HandoverService:
         return HandoverResult(handover, False, f"duplicate_event:{outcome}")
 
     def _on_signed(
-        self, request: EventRequest, contract_id: uuid.UUID, inbox_id: uuid.UUID
+        self, request: EventRequest, routing: Routing, inbox_id: uuid.UUID
     ) -> HandoverResult:
-        payload = request.payload
+        """Create the handover from module data; the event supplied only an id.
+
+        ``routing`` was resolved from the contract record and tenant-checked
+        before this call, so the payload is not read here at all. The move-in
+        form starts empty on purpose: the advisor fills it in through
+        ``POST /handovers/{id}/intake``, so an event producer cannot prefill
+        the package with a date or a phone number of its own choosing.
+        """
+
         org_id = request.org_id
-        lead_id = self._uuid(payload.get("lead_id"), "lead_id")
-        site_id = self._uuid(payload.get("site_id"), "site_id")
-        sales_rep_id = self._uuid(payload.get("sales_rep_id"), "sales_rep_id")
+        contract_id = routing.contract_id
+        lead_id = routing.lead_id
+        site_id = routing.site_id
+        sales_rep_id = routing.sales_rep_id
 
         intake: dict[str, Any] | None = None
-        raw_intake = payload.get("intake")
-        if raw_intake:
-            intake = normalise_intake(raw_intake, self.cipher)
         missing = compute_missing(intake, self.cipher)
 
         signed_at = request.occurred_at or utcnow()
@@ -245,7 +277,7 @@ class HandoverService:
         )
 
         if new_id is None:
-            existing = self._by_contract(contract_id)
+            existing = self._by_contract(contract_id, org_id)
             self._finish_event(inbox_id, "duplicate_contract", existing.id)
             self.session.commit()
             return HandoverResult(existing, False, "duplicate_contract")
@@ -276,7 +308,7 @@ class HandoverService:
     def _on_voided(
         self, request: EventRequest, contract_id: uuid.UUID, inbox_id: uuid.UUID
     ) -> HandoverResult:
-        handover = self._by_contract(contract_id)
+        handover = self._by_contract(contract_id, request.org_id)
         if handover is None:
             self._finish_event(inbox_id, "no_handover", None)
             self.session.commit()
@@ -311,6 +343,17 @@ class HandoverService:
     ) -> HandoverResult:
         require_role(actor, (ROLE_MEMBER_MANAGER,))
         handover = self._load(handover_id, actor, for_update=True)
+        if target_member_manager_id is not None:
+            # The id arrives from the caller, not from the event, but it is
+            # still a foreign-module identifier: a manager of another tenant
+            # must not be attached to this handover.
+            assert_owned(
+                self.directory,
+                handover.org_id,
+                "member_manager",
+                target_member_manager_id,
+                "target_member_manager_id",
+            )
         if handover.status == STATUS_CLAIMED:
             if handover.claimed_by == actor.actor_id:
                 return HandoverResult(handover, False, "already_claimed_by_actor")
@@ -568,9 +611,12 @@ class HandoverService:
             raise ForbiddenError("actor has no grant for this site")
         return handover
 
-    def _by_contract(self, contract_id: uuid.UUID) -> SalesHandover | None:
+    def _by_contract(self, contract_id: uuid.UUID, org_id: uuid.UUID) -> SalesHandover | None:
         return self.session.execute(
-            select(SalesHandover).where(SalesHandover.contract_id == contract_id)
+            select(SalesHandover).where(
+                SalesHandover.contract_id == contract_id,
+                SalesHandover.org_id == org_id,
+            )
         ).scalar_one_or_none()
 
     def _finish_event(

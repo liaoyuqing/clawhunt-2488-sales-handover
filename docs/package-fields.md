@@ -4,22 +4,28 @@
 它面向会员经理与现场运营，因此只承载“把客户接进来”所需的信息，不承载任何
 价格与让利条款。
 
+事件 `sales.contract_signed` 只承载 `contract_id`（幂等用的 `event_id` 与
+`occurred_at` 在信封上），**不承载任何业务字段**：下面这些行的“来源”写的都是
+本模块自己的读模型，`intake` 只来自补充表单。事件里的同名键即使存在也不会被读取。
+`contract_id`、`lead_id`、`site_id`、`sales_rep_id` 的归属组织必须与事件所属
+组织一致，否则整条事件以 403 `foreign_identifier` 拒绝且不落库。
+
 ## 1. 顶层结构
 
 | 字段 | 类型 | 来源 | 说明 |
 | --- | --- | --- | --- |
 | `schema_version` | string | 代码常量 | 当前 `1.0`，字段增删时递增 |
-| `contract_id` | UUID | 事件 payload | 合同主键，同时是交接单的唯一键 |
-| `lead_id` | UUID | 事件 payload | 客户线索主键 |
-| `site_id` | UUID | 事件 payload | 空间站点主键，决定会员经理的可见范围 |
-| `sales_rep_id` | UUID | 事件 payload | 招商顾问，缺项通知的接收人 |
+| `contract_id` | UUID | 事件 payload（唯一标识） | 合同主键，同时是交接单的唯一键 |
+| `lead_id` | UUID | 合同读模型 `ContractSnapshot` | 客户线索主键，随合同记录给出 |
+| `site_id` | UUID | 合同读模型 `ContractSnapshot` | 空间站点主键，随合同记录给出，决定会员经理的可见范围 |
+| `sales_rep_id` | UUID | 合同读模型 `ContractSnapshot` | 招商顾问，随合同记录给出，缺项通知的接收人 |
 | `signed_at` | ISO8601 | 事件 `occurred_at` | 签约时间，缺失时取消费时刻 |
 | `company` | object | 企业读模型 | 见 §2，源数据缺失时为 `null` 并记 `source_warnings` |
 | `contacts` | array | 联系人读模型 | 见 §3，手机号只存密文 |
 | `contract_summary` | object | 合同读模型白名单 | 见 §4，**不含底价与让利率** |
 | `visits` | object | 到访读模型 | 见 §5，取最近一次意向等级 |
 | `advisor_note` | object | 顾问备注读模型 | 见 §6，无备注时为 `null` |
-| `intake` | object | 事件 payload / 补充表单 | 见 §7，入驻必填项 |
+| `intake` | object | 补充表单 `POST /intake` | 见 §7，入驻必填项；签约事件到达时为空，`missing_fields` 列出全部五项 |
 | `generated_at` | ISO8601 | 生成时刻 | 快照时间，作废后保持不变以保留审计线索 |
 | `source_warnings` | array | 装配过程 | 读模型缺口，如 `company_not_found`、`contract_not_found` |
 | `completeness` | object | 计算 | `{"missing_fields": [...], "intake_complete": bool}`，与表字段同源；`intake_complete` 只表示表单已齐，不代表交接完成 |
@@ -77,6 +83,8 @@
 | `updated_at` | 备注更新时间 |
 
 ## 7. `intake`（入驻必填项）
+
+这一节的所有字段只来自补充表单，签约事件里既没有它们、也不会被读取。
 
 | 字段 | 类型 | 规则 |
 | --- | --- | --- |

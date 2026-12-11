@@ -27,6 +27,7 @@ handover/
   intake.py       入驻必填项规范化与缺失计算
   models.py       sales_handovers / sales_handover_events / sales_handover_notifications
   ports.py        企业、联系人、合同、到访、顾问备注的读模型端口（夹具实现）
+  routing.py      事件标识的租户校验（合同/线索/站点/顾问必须同属一个组织）
   crm.py          CRM 端口（可切换成功/失败桩）
   notifications.py 通知端口（数据库记账桩，可直接换成网关客户端）
   security.py     身份、角色与站点范围 + 事件入口签名校验（常量时间比较）
@@ -35,10 +36,10 @@ handover/
   crypto.py       手机号 Fernet 加解密（v1: 前缀便于轮换）
   sanitise.py     自由文本净化（剥离标签、限长），入库前统一处理
 alembic/          初始迁移（三张表、约束与索引）
-fixtures/seed.json 虚构客户数据（企业/联系人/合同/到访/备注）
-tests/            91 条 pytest，逐条覆盖 4 条 AC 与安全/加密/净化/CRM 分支
+fixtures/seed.json 虚构客户数据（企业/联系人/合同/到访/备注，owners 给出归属组织）
+tests/            97 条 pytest，逐条覆盖 4 条 AC 与安全/加密/净化/CRM/租户隔离分支
 docs/package-fields.md 资料包字段说明（交付物）
-scripts/offline_checks.py 自包含自检（SQLite 内存库，36 项断言）
+scripts/offline_checks.py 自包含自检（SQLite 内存库，57 项断言）
 docs/checks/      真实运行日志（迁移、pytest、HTTP 冒烟）
 ```
 
@@ -97,11 +98,18 @@ python -m uvicorn handover.main:app --host "$HANDOVER_HOST" --port "$HANDOVER_PO
   "org_id": "组织 ID（UUID）",
   "occurred_at": "2026-12-01T02:30:00+00:00",
   "payload": {
-    "contract_id": "...", "lead_id": "...", "site_id": "...", "sales_rep_id": "...",
-    "intake": {"move_in_date": "2027-01-05", "on_site_contact": {"name": "陈晓帆", "phone": "13900001001"}, "headcount": 36, "access_card_count": 30, "special_terms": "无"}
+    "contract_id": "..."
   }
 }
 ```
+
+事件体只承载 `contract_id`，`event_id` 与 `occurred_at` 在信封上。其余字段
+（`lead_id`、`site_id`、`sales_rep_id`、企业、联系人、合同摘要、到访、备注）
+全部由 `handover/ports.py` 的读模型按 `contract_id` 查得，入驻必填项只来自
+`POST /api/v1/handovers/{id}/intake` 的补充表单——事件里多写的键不会被读取。
+四个标识的归属组织必须与 `org_id` 相同，否则整条事件以 403 `foreign_identifier`
+拒绝且不落库；`contract_id` 在本组织查不到则为 404，认领时指定的会员经理同样
+要过这道校验。
 
 签名示例（`secret` 取自 `HANDOVER_EVENT_SIGNING_SECRET`，`raw_body` 是实际发出的字节）：
 

@@ -9,8 +9,6 @@ from helpers import (
     MANAGER_A,
     create_handover,
     headers,
-    post_event,
-    signed_event,
 )
 
 REQUIRED = [
@@ -28,13 +26,15 @@ def fetch(client, handover_id):
     return response.json()
 
 
-def test_signed_event_without_intake_lists_every_required_field(client):
+def test_a_signed_event_leaves_every_required_field_missing(client):
     handover_id = create_handover(client)
     body = fetch(client, handover_id)
 
     assert body["missing_fields"] == REQUIRED
     assert body["is_complete"] is False
     assert body["status"] == "pending_claim"
+    # The event named the contract only, so the form starts empty.
+    assert body["intake"] is None
 
 
 def test_only_the_move_in_date_can_be_missing(client):
@@ -149,21 +149,6 @@ def test_unknown_intake_key_is_rejected(client):
     )
     assert response.status_code == 422, response.text
     assert "parking_spots" in str(response.json())
-
-
-def test_events_can_arrive_with_a_partial_intake(client):
-    envelope = signed_event(intake={"headcount": 12})
-    response = post_event(client, envelope)
-    assert response.status_code == 201, response.text
-    handover_id = response.json()["handover_id"]
-
-    body = fetch(client, handover_id)
-    assert body["missing_fields"] == [
-        "move_in_date",
-        "on_site_contact",
-        "access_card_count",
-        "special_terms",
-    ]
 
 
 def test_special_terms_has_exactly_three_states(client):

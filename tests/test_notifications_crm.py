@@ -12,6 +12,7 @@ from helpers import (
     headers,
     post_event,
     signed_event,
+    supplement,
 )
 from handover.models import HandoverNotification, SalesHandover
 
@@ -29,9 +30,22 @@ def test_incomplete_creation_notifies_advisor_and_manager_group(client, session)
     ]
 
 
-def test_complete_creation_notifies_only_the_manager_group(client, session):
-    create_handover(client, intake=COMPLETE_INTAKE)
-    assert templates(session) == [("member_manager_group", "handover.created")]
+def test_creation_always_notifies_the_advisor_the_event_carries_no_form(client, session):
+    """The event cannot prefill the form, so creation always has a gap to report."""
+
+    handover_id = create_handover(client)
+    assert templates(session) == [
+        ("sales_rep", "handover.missing_fields"),
+        ("member_manager_group", "handover.created"),
+    ]
+
+    supplement(client, handover_id, COMPLETE_INTAKE)
+    # The gap is closed, but nothing new is announced: the handover itself is
+    # not complete until a member manager claims it.
+    assert templates(session) == [
+        ("sales_rep", "handover.missing_fields"),
+        ("member_manager_group", "handover.created"),
+    ]
 
 
 def test_returning_notifies_the_advisor_and_reopening_notifies_the_group(client, session):

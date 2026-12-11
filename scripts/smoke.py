@@ -31,10 +31,11 @@ HOST = BASE.split("://", 1)[-1]
 SIGNING_SECRET = os.environ.get("SMOKE_SIGNING_SECRET", "")
 
 ORG = uuid.UUID("11111111-1111-4111-8111-111111111111")
+ORG_OTHER = uuid.UUID("11111111-1111-4111-8111-111111111119")
 SITE = uuid.UUID("22222222-2222-4222-8222-222222222222")
-LEAD = uuid.UUID("33333333-3333-4333-8333-333333333331")
 CONTRACT = uuid.UUID("44444444-4444-4444-8444-444444444441")
 REP = uuid.UUID("55555555-5555-4555-8555-555555555551")
+REP_OTHER = uuid.UUID("55555555-5555-4555-8555-555555555559")
 MANAGER = uuid.UUID("66666666-6666-4666-8666-666666666661")
 
 ADMIN_HEADERS = {
@@ -84,20 +85,23 @@ def main() -> int:
         "type": "sales.contract_signed",
         "org_id": str(ORG),
         "occurred_at": "2026-12-01T02:30:00+00:00",
+        # The event body names the contract and nothing else. Everything
+        # below the contract id is a forgery: a form, another tenant's advisor
+        # and a phone number, all of which must be ignored. The advisor shown
+        # on the package has to be REP, not REP_OTHER.
         "payload": {
             "contract_id": str(CONTRACT),
-            "lead_id": str(LEAD),
-            "site_id": str(SITE),
-            "sales_rep_id": str(REP),
+            "sales_rep_id": str(REP_OTHER),
+            "move_in_date": "2030-12-31",
             "intake": {
-                "move_in_date": "2027-01-05",
+                "move_in_date": "2030-12-31",
                 "on_site_contact": {
-                    "name": "陈晓帆",
-                    "title": "行政经理",
-                    "phone": "13900001001",
+                    "name": "伪造联系人",
+                    "title": "伪造职称",
+                    "phone": "13900002666",
                 },
-                "headcount": 36,
-                "access_card_count": 30,
+                "headcount": 1,
+                "access_card_count": 1,
                 "special_terms": "无",
             },
         },
@@ -135,10 +139,58 @@ def main() -> int:
         assert again["outcome"].startswith("duplicate_event:")
 
         detail = step("GET /api/v1/handovers/{id}", client.get(f"{BASE}/api/v1/handovers/{handover_id}", headers=ADMIN_HEADERS))
-        assert detail["missing_fields"] == []
+        # The form cannot be pre-filled from the event: the whole mandatory
+        # intake is still missing and the advisor is the one on the contract.
+        assert detail["intake"] is None
+        assert len(detail["missing_fields"]) == 5
+        assert detail["sales_rep_id"] == str(REP)
+        rendered = json.dumps(detail, ensure_ascii=False)
+        assert "13900002666" not in rendered and "2030-12-31" not in rendered
+        assert "伪造联系人" not in rendered
+        assert detail["package"]["contacts"][0]["name"] == "陈晓帆"
         assert detail["package"]["contract_summary"]["contract_no"] == "HT-2027-0041"
         assert "floor_price" not in str(detail["package"]).lower()
 
+        # The same contract named by another organisation is refused outright.
+        foreign_body = json.dumps(
+            {
+                "id": str(uuid.uuid4()),
+                "type": "sales.contract_signed",
+                "org_id": str(ORG_OTHER),
+                "payload": {"contract_id": str(CONTRACT)},
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode("utf-8")
+        foreign = client.post(
+            f"{BASE}/api/v1/events",
+            content=foreign_body,
+            headers=signed_headers(foreign_body),
+        )
+        assert foreign.status_code == 403, foreign.text
+        assert foreign.json()["error"]["code"] == "foreign_identifier"
+        step("POST /api/v1/events (another organisation names the contract)", foreign)
+
+        filled = step(
+            "POST /api/v1/handovers/{id}/intake (the advisor supplies the form)",
+            client.post(
+                f"{BASE}/api/v1/handovers/{handover_id}/intake",
+                json={
+                    "move_in_date": "2027-01-05",
+                    "on_site_contact": {
+                        "name": "陈晓帆",
+                        "title": "行政经理",
+                        "phone": "13900001001",
+                    },
+                    "headcount": 36,
+                    "access_card_count": 30,
+                    "special_terms": "无",
+                },
+                headers=ADMIN_HEADERS,
+            ),
+        )
+        assert filled["missing_fields"] == [] and filled["is_complete"] is True
+        
         claimed = step("POST /api/v1/handovers/{id}/claim", client.post(f"{BASE}/api/v1/handovers/{handover_id}/claim", json={}, headers=MANAGER_HEADERS))
         assert claimed["status"] == "claimed" and claimed["is_complete"] is True
 

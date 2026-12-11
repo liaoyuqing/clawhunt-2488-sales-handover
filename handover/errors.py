@@ -49,6 +49,21 @@ class HandoverIncomplete(HandoverError):
     code = "handover_incomplete"
 
 
+class ForeignIdentifierError(HandoverError):
+    """A routed identifier is not owned by the organisation of the event.
+
+    Raised before anything is written, so neither the handover nor the event
+    inbox can hold a foreign key that another tenant owns. The response is 403
+    rather than 404: the caller is authenticated for its own tenant and the id
+    it named exists elsewhere, which is an authorisation failure, not a typo.
+    The details carry only the field name and the id the caller already sent --
+    never the owning organisation, which would leak the other tenant.
+    """
+
+    status_code = 403
+    code = "foreign_identifier"
+
+
 class IntakeValidationError(HandoverError):
     status_code = 422
     code = "intake_invalid"

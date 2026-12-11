@@ -9,7 +9,7 @@ from handover.sanitise import (
     MAX_SPECIAL_TERMS_LENGTH,
     strip_markup,
 )
-from helpers import COMPLETE_INTAKE, create_handover, headers, post_event, signed_event
+from helpers import COMPLETE_INTAKE, create_handover, headers
 
 
 def intake_with(**overrides):
@@ -60,7 +60,12 @@ def test_bidi_overrides_and_zero_width_characters_are_removed(client):
 def test_a_contact_name_over_the_limit_is_refused(client):
     too_long = "甲" * (MAX_CONTACT_NAME_LENGTH + 1)
 
-    response = post_event(client, signed_event(intake=contact_intake(too_long)))
+    handover_id = create_handover(client)
+    response = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json=contact_intake(too_long),
+        headers=headers(),
+    )
 
     assert response.status_code == 422, response.text
     details = response.json()["error"]["details"]
@@ -78,7 +83,12 @@ def test_a_contact_name_at_the_limit_is_accepted(client):
 def test_special_terms_over_the_limit_is_refused(client):
     too_long = "特" * (MAX_SPECIAL_TERMS_LENGTH + 1)
 
-    response = post_event(client, signed_event(intake=intake_with(special_terms=too_long)))
+    handover_id = create_handover(client)
+    response = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json=intake_with(special_terms=too_long),
+        headers=headers(),
+    )
 
     assert response.status_code == 422, response.text
     details = response.json()["error"]["details"]
