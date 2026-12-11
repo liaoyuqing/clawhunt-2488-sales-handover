@@ -1,13 +1,13 @@
 == anonymous codeload: https://github.com/liaoyuqing/clawhunt-2488-sales-handover ==
 GET https://codeload.github.com/liaoyuqing/clawhunt-2488-sales-handover/tar.gz/refs/heads/main status=200
-tarball bytes=73118
-files=59
-tracked=59 missing=0 differing=0
+tarball bytes=76660
+files=60
+tracked=60 missing=0 differing=0
 tree matches local HEAD: True
 == pytest from the downloaded tree ==
-last line: 102 passed in 87.62s (0:01:27)
+last line: 106 passed in 92.95s (0:01:32)
 pytest exit=0
 == offline checks from the downloaded tree ==
-last line: OFFLINE CHECKS OK (60 checks)
+last line: OFFLINE CHECKS OK (68 checks)
 offline exit=0
 REMOTE VERIFY OK
