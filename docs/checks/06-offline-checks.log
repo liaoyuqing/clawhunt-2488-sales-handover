@@ -27,7 +27,7 @@
   ok  all five fields are missing for an empty form
   ok  the order is canonical
   ok  a blank special_terms counts as missing
-  ok  special_terms = �� is a legitimate answer
+  ok  special_terms = 无 is a legitimate answer
   ok  a placeholder ciphertext counts as a missing contact
   ok  the same placeholder is accepted only when no cipher is available
   ok  a non-string special_terms is rejected

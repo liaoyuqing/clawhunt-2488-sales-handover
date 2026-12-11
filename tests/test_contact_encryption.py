@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 
 import pytest
@@ -16,8 +17,9 @@ from handover.models import SalesHandover
 PLAINTEXT = "13900001001"
 
 
-def test_contact_phone_is_ciphertext_in_the_package(client):
-    handover_id = create_handover(client)
+def test_contact_phone_is_ciphertext_in_the_package(client, caplog):
+    with caplog.at_level(logging.DEBUG):
+        handover_id = create_handover(client, intake=COMPLETE_INTAKE)
     package = client.get(
         f"/api/v1/handovers/{handover_id}", headers=headers()
     ).json()["package"]
@@ -27,6 +29,8 @@ def test_contact_phone_is_ciphertext_in_the_package(client):
     assert "phone" not in contact
     assert contact["phone_ciphertext"].startswith("v1:")
     assert PLAINTEXT not in json.dumps(package, ensure_ascii=False)
+    # the same plaintext must not reach the log stream either
+    assert PLAINTEXT not in caplog.text
 
 
 def test_database_row_never_holds_the_plaintext(client, session):

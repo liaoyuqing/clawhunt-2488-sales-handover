@@ -155,7 +155,17 @@ def test_an_unlisted_summary_key_is_refused_even_with_a_numeric_value():
 
     for package in (
         {"contract_summary": {"concession_rate": 0.08}},
+        {"contract_summary": {"net_rate_band": 0.08}},
         {"contract_summary": {"contract_no": "HT-2027-0041", "price_tier": "A"}},
+        # a nested dict/list cannot hide behind the closed summary either
+        {"contract_summary": {"terms": {"floor_price": 100}}},
+        {
+            "contract_summary": {
+                "spaces": [
+                    {"unit_code": "A", "workstations": 1, "terms": {"floor_price": 100}}
+                ]
+            }
+        },
     ):
         with pytest.raises(PackageRedactionError) as caught:
             assert_no_commercial_terms(package)

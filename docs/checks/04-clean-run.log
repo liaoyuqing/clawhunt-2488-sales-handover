@@ -1,4 +1,4 @@
-== clean run from the committed tree (git archive of HEAD b1702f2dfcefe6420ceb5f6a454660af9d96483b) ==
+== clean run from the committed tree (git archive of HEAD c0de14bd0366d396f0850e9ffc3f9960bd57e14e) ==
 files in tree: 59
 venv create exit=0
 pip install exit=0
@@ -10,7 +10,7 @@ INFO  [alembic.runtime.migration] Will assume transactional DDL.
 INFO  [alembic.runtime.migration] Running upgrade  -> 20261210_0001, sales_handovers, event inbox and notification ledger
 INFO  [alembic.runtime.migration] Running upgrade 20261210_0001 -> 20261211_0002, add the event signature fingerprint for durable replay protection
 INFO  [alembic.runtime.migration] Running upgrade 20261211_0002 -> 20261211_0003, store a digest instead of the raw event payload
-pytest on the clean database exit=0: 102 passed in 85.59s (0:01:25)
+pytest on the clean database exit=0: 102 passed in 81.62s (0:01:21)
 offline checks exit=0: OFFLINE CHECKS OK (60 checks)
 CLEAN RUN OK
 
