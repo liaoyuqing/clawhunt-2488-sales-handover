@@ -1,4 +1,4 @@
-== tree verification of HEAD 5953b3aef678b41eb0e54e8b7b8f5ed1458d1f41 ==
+== tree verification of HEAD d64f86593029c9e5f6ab2a063a429ac4fb43170e ==
 $ git archive --format=tar HEAD
 files in the committed tree: 57
 required files present: handover/sanitise.py=True, handover/upsert.py=True, handover/security.py=True, handover/service.py=True, docs/package-fields.md=True, scripts/offline_checks.py=True, docker-compose.yml=True, alembic/versions/20261211_0003_event_payload_digest.py=True
