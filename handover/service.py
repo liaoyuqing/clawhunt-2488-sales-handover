@@ -203,7 +203,7 @@ class HandoverService:
         raw_intake = payload.get("intake")
         if raw_intake:
             intake = normalise_intake(raw_intake, self.cipher)
-        missing = compute_missing(intake)
+        missing = compute_missing(intake, self.cipher)
 
         signed_at = request.occurred_at or utcnow()
         package = build_package(
@@ -319,10 +319,13 @@ class HandoverService:
             )
         if handover.status == STATUS_CANCELLED:
             raise InvalidTransition("cancelled handover cannot be claimed", status=handover.status)
-        if handover.missing_fields:
+        # The gaps are re-derived from the stored form, not read off the column:
+        # the form can drift (a phone ciphertext that no longer opens).
+        missing = compute_missing(handover.intake or {}, self.cipher)
+        if missing:
             raise HandoverIncomplete(
                 "handover is missing mandatory fields",
-                missing_fields=list(handover.missing_fields),
+                missing_fields=missing,
             )
         now = utcnow()
         handover.status = STATUS_CLAIMED
@@ -373,7 +376,7 @@ class HandoverService:
             )
 
         stored = normalise_intake(submitted, self.cipher, previous=handover.intake or {})
-        missing = compute_missing(stored)
+        missing = compute_missing(stored, self.cipher)
         now = utcnow()
 
         handover.intake = stored
@@ -463,7 +466,27 @@ class HandoverService:
     # reads
     # ------------------------------------------------------------------
     def get(self, handover_id: uuid.UUID, actor: Actor) -> SalesHandover:
-        return self._load(handover_id, actor)
+        handover = self._load(handover_id, actor)
+        self._refresh_missing(handover)
+        return handover
+
+    def _refresh_missing(self, handover: SalesHandover) -> None:
+        """Re-derive the gaps from the stored form on every read.
+
+        Completeness depends on data, not only on which keys are present: a
+        phone ciphertext that no longer opens leaves the contact unusable.
+        """
+
+        missing = compute_missing(handover.intake or {}, self.cipher)
+        if list(handover.missing_fields or []) == missing:
+            return
+        handover.missing_fields = missing
+        package = dict(handover.package or {})
+        package["completeness"] = {
+            "missing_fields": list(missing),
+            "intake_complete": not missing,
+        }
+        handover.package = package
 
     def contact_phone(self, handover_id: uuid.UUID, index: int, actor: Actor) -> str:
         require_role(actor, (ROLE_SALES_REP, ROLE_MEMBER_MANAGER, ROLE_SALES_ADMIN))

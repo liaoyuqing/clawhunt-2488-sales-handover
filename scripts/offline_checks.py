@@ -235,6 +235,25 @@ def main() -> int:
         )
     )
     check("voiding the contract cancels the handover", voided.handover.status == "cancelled")
+    check(
+        "the cancel reason records where the cancellation came from",
+        voided.handover.cancel_reason == "contract_voided: 客户撤销签署",
+        str(voided.handover.cancel_reason),
+    )
+    alias = service.handle_event(
+        EventRequest(
+            event_id=uuid.uuid4(),
+            event_type="sales.contract_cancelled",
+            org_id=org_id,
+            payload={"contract_id": str(created.handover.contract_id)},
+        )
+    )
+    check(
+        "the alias event and a second void are both absorbed",
+        alias.outcome == "already_cancelled",
+        alias.outcome,
+    )
+    check("the original cancel reason survives", alias.handover.cancel_reason == "contract_voided: 客户撤销签署")
     session.close()
 
     print("== 4 redaction: keys always, free text only on a full phrase ==")
@@ -266,6 +285,16 @@ def main() -> int:
     check("a blank special_terms counts as missing", compute_missing(partial) == ["special_terms"])
     partial["special_terms"] = SPECIAL_TERMS_NONE
     check("special_terms = 无 is a legitimate answer", compute_missing(partial) == [])
+    placeholder = json.loads(json.dumps(partial))
+    placeholder["on_site_contact"] = {"name": "陈晓帆", "title": "行政经理", "phone_ciphertext": "v1:not-a-real-token"}
+    check(
+        "a placeholder ciphertext counts as a missing contact",
+        compute_missing(placeholder, cipher) == ["on_site_contact"],
+    )
+    check(
+        "the same placeholder is accepted only when no cipher is available",
+        compute_missing(placeholder) == [],
+    )
     try:
         normalise_intake({"special_terms": 123}, cipher)
     except Exception as exc:
@@ -314,7 +343,7 @@ def main() -> int:
     check("the credential is masked in the log stream", all("offline-check-key" not in line for line in records))
     check("the mask itself is visible", any("***" in line for line in records))
 
-    print("== 9 scope: another organisation cannot read the handover ==")
+    print("== 9a scope: another organisation cannot read the handover ==")
     from handover.errors import ForbiddenError
 
     stranger = Actor(actor_id=uuid.uuid4(), role="sales_admin", org_id=uuid.uuid4(), site_ids=frozenset(), via="dev")
@@ -325,7 +354,47 @@ def main() -> int:
     else:
         check("a cross-organisation actor is refused", False)
 
-    print("== 9 event inbox keeps a digest, never a commercial term ==")
+    print("== 9 the verify line never carries any part of the signature ==")
+    from handover import security as security_module
+    from handover.logging_utils import mask_secret
+
+    seen: list[str] = []
+
+    class Sink(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record.getMessage())
+
+    sink = Sink()
+    security_module.logger.addHandler(sink)
+    security_module.logger.setLevel(logging.INFO)
+    body = b'{"contract_id":"44444444-4444-4444-8444-444444444441"}'
+    stamp = str(int(datetime.now(tz=timezone.utc).timestamp()))
+    good = security_module.sign_body("offline-signing-key", body, stamp)
+    security_module.verify_request_signature(
+        secret="offline-signing-key",
+        raw_body=body,
+        signature=good,
+        timestamp=stamp,
+        scope="offline check",
+    )
+    try:
+        security_module.verify_request_signature(
+            secret="offline-signing-key",
+            raw_body=body,
+            signature="f" * 64,
+            timestamp=stamp,
+            scope="offline check",
+        )
+    except Exception as exc:  # UnauthenticatedError
+        check("a wrong signature is refused", getattr(exc, "status_code", None) == 401)
+    security_module.logger.removeHandler(sink)
+    joined = "\n".join(seen)
+    check("the accept line says the header was verified", any("x-signature verified" in line for line in seen))
+    check("no fragment of the accepted signature is logged", good[:8] not in joined and good[-8:] not in joined)
+    check("the wrong signature is not echoed either", "f" * 8 not in joined)
+    check("mask_secret never returns the value", mask_secret(good) == "***")
+
+    print("== 10 event inbox keeps a digest, never a commercial term ==")
     session = make_session()
     service = service_for(session, cipher)
     leaky = signed_event(

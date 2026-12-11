@@ -27,7 +27,6 @@ from typing import Iterable, Mapping
 
 from .config import Settings
 from .errors import ForbiddenError, UnauthenticatedError
-from .logging_utils import mask_secret
 from .signing import (
     REPLAY_WINDOW_SECONDS,
     SIGNATURE_HEADER,
@@ -105,13 +104,12 @@ def verify_request_signature(
     expected = sign_body(secret, raw_body, sent_at)
     if not hmac.compare_digest(expected, supplied.lower()):
         logger.warning(
-            "%s rejected: the %s header does not match the body (supplied %s)",
+            "%s rejected: the %s header does not match the body",
             scope,
             SIGNATURE_HEADER,
-            mask_secret(supplied),
         )
         raise UnauthenticatedError("X-Signature does not match the request body")
-    logger.info("%s accepted: %s=%s", scope, SIGNATURE_HEADER, mask_secret(supplied))
+    logger.info("%s accepted: %s verified", scope, SIGNATURE_HEADER)
     return expected
 
 

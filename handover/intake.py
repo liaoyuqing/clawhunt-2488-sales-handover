@@ -10,7 +10,7 @@ from .constants import (
     SPECIAL_TERMS_NONE,
 )
 from .crypto import PhoneCipher
-from .errors import IntakeValidationError
+from .errors import HandoverError, IntakeValidationError
 from .sanitise import (
     MAX_CONTACT_NAME_LENGTH,
     MAX_CONTACT_TITLE_LENGTH,
@@ -32,7 +32,35 @@ def _is_blank(value: Any) -> bool:
     return False
 
 
-def compute_missing(intake: dict[str, Any] | None) -> list[str]:
+def _phone_is_usable(
+    contact: dict[str, Any], cipher: PhoneCipher | None
+) -> bool:
+    """A stored phone only counts when it really decrypts under the key ring.
+
+    A non-empty ``phone_ciphertext`` proves nothing on its own: a placeholder or
+    a value written under a dropped key would pass a plain emptiness check and
+    then fail the moment someone opens the handover. With ``cipher`` given the
+    value is decrypted once, and anything that cannot be opened counts as a
+    missing phone."""
+
+    plaintext = contact.get("phone")
+    if not _is_blank(plaintext):
+        return isinstance(plaintext, str) and any(ch.isdigit() for ch in plaintext)
+    ciphertext = contact.get("phone_ciphertext")
+    if _is_blank(ciphertext) or not isinstance(ciphertext, str):
+        return False
+    if cipher is None:
+        return True
+    try:
+        recovered = cipher.decrypt(ciphertext)
+    except HandoverError:
+        return False
+    return bool(recovered.strip())
+
+
+def compute_missing(
+    intake: dict[str, Any] | None, cipher: PhoneCipher | None = None
+) -> list[str]:
     """Return the mandatory fields that are still blank, in canonical order."""
 
     stored = intake or {}
@@ -44,11 +72,7 @@ def compute_missing(intake: dict[str, Any] | None) -> list[str]:
                 missing.append(name)
                 continue
             has_name = not _is_blank(value.get("name"))
-            # A normalised contact keeps only the ciphertext, so either form counts.
-            has_phone = not _is_blank(value.get("phone")) or not _is_blank(
-                value.get("phone_ciphertext")
-            )
-            if not has_name or not has_phone:
+            if not has_name or not _phone_is_usable(value, cipher):
                 missing.append(name)
             continue
         if _is_blank(value):

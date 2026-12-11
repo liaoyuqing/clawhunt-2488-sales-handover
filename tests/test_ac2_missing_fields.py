@@ -209,3 +209,49 @@ def test_special_terms_is_checked_in_the_canonical_position(client):
     }
     handover_id = create_handover(client, intake=intake, contract_id=uuid.uuid4())
     assert fetch(client, handover_id)["missing_fields"] == ["special_terms"]
+
+
+def test_a_placeholder_phone_is_reported_as_missing(client, session):
+    """A ciphertext that cannot be opened is not a phone number.
+
+    Emptiness alone would accept any placeholder written into the column, so
+    the completeness check decrypts the stored value and counts a value that
+    fails to open as a missing on-site contact.
+    """
+
+    from sqlalchemy import text
+
+    handover_id = create_handover(client, intake=COMPLETE_INTAKE)
+    assert fetch(client, handover_id)["missing_fields"] == []
+
+    session.execute(
+        text(
+            "update sales_handovers set intake = jsonb_set(intake, "
+            "'{on_site_contact,phone_ciphertext}', to_jsonb('v1:not-a-real-token'::text)) "
+            "where id = :id"
+        ),
+        {"id": handover_id},
+    )
+    session.commit()
+
+    body = fetch(client, handover_id)
+    assert body["missing_fields"] == ["on_site_contact"]
+    assert body["is_complete"] is False
+    assert body["package"]["completeness"]["intake_complete"] is False
+
+    claim = client.post(
+        f"/api/v1/handovers/{handover_id}/claim",
+        json={},
+        headers=headers(MANAGER_A, "member_manager"),
+    )
+    assert claim.status_code == 409, claim.text
+    assert "on_site_contact" in claim.json()["error"]["details"]["missing_fields"]
+
+    # The advisor can repair it: a fresh number re-encrypts and the gap closes.
+    fixed = client.post(
+        f"/api/v1/handovers/{handover_id}/intake",
+        json={"on_site_contact": {"name": "陈晓帆", "title": "行政经理", "phone": "13900001001"}},
+        headers=headers(),
+    )
+    assert fixed.status_code == 200, fixed.text
+    assert fixed.json()["missing_fields"] == []

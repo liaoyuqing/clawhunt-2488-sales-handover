@@ -1,16 +1,17 @@
-== clean run from the committed tree (git archive of HEAD 7e411956db0bc86952a9d7c5203514d3df89d54b) ==
+== clean run from the committed tree (git archive of HEAD 5953b3aef678b41eb0e54e8b7b8f5ed1458d1f41) ==
 files in tree: 57
 venv create exit=0
 pip install exit=0
 pip check exit=0: No broken requirements found.
-drop+create database handover_2488_clean_r5: exit=0
+drop+create database handover_2488_clean_r7: exit=0
 alembic upgrade head on the clean database: exit=0
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
 INFO  [alembic.runtime.migration] Running upgrade  -> 20261210_0001, sales_handovers, event inbox and notification ledger
 INFO  [alembic.runtime.migration] Running upgrade 20261210_0001 -> 20261211_0002, add the event signature fingerprint for durable replay protection
 INFO  [alembic.runtime.migration] Running upgrade 20261211_0002 -> 20261211_0003, store a digest instead of the raw event payload
-offline checks exit=0: OFFLINE CHECKS OK (36 checks)
+pytest on the clean database exit=0: 93 passed in 73.15s (0:01:13)
+offline checks exit=0: OFFLINE CHECKS OK (46 checks)
 CLEAN RUN OK
 
 clean run exit=0

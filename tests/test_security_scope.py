@@ -203,6 +203,11 @@ def test_the_logs_never_contain_the_secret(client, caplog):
     stream = caplog.text
     assert SIGNING_SECRET not in stream
     assert digest not in stream
+    # Not even a prefix or suffix of the signature reaches the log: the line
+    # only states that the header was verified.
+    assert "***" not in stream
+    assert "x-signature verified" in stream
+    assert not any(digest[:8] in line or digest[-8:] in line for line in stream.splitlines())
 
 
 def test_a_secret_echoed_by_the_logger_is_masked(caplog):
