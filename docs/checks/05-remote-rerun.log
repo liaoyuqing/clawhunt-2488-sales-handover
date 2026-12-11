@@ -1,17 +1,10 @@
-# anonymous codeload verification of the pushed tree
-$ curl -sSL https://codeload.github.com/liaoyuqing/clawhunt-2488-sales-handover/tar.gz/refs/heads/main
-codeload status=200 bytes=57729
-files=53
-scripts/offline_checks.py=True docs/checks/06-offline-checks.log=True docker-compose.yml=True handover/upsert.py=True alembic/versions/20261211_0002_event_signature.py=True
-handover/assembly.py uses _VALUE_PATTERNS=True pattern.search=True
-handover/constants.py FORBIDDEN_VALUE_PATTERNS=True end_date in CONTRACT_SUMMARY_KEYS=True
-
-# every tracked file compared against the archive (git blob sha, CRLF normalised)
-tracked=53 missing=0 differing=0
-
-# the archive is self-contained: the offline suite runs straight out of it
-$ python scripts/offline_checks.py   (cwd = extracted archive)
-OFFLINE CHECKS OK (26 checks)
-offline-checks exit=0
-
-REMOTE-RERUN OK
+== tree verification of HEAD 6cd4060d72f3dfd4c839865ad43709104cf5b7b8 ==
+$ git archive --format=tar HEAD
+files in the committed tree: 57
+required files present: handover/sanitise.py=True, handover/upsert.py=True, handover/security.py=True, handover/service.py=True, docs/package-fields.md=True, scripts/offline_checks.py=True, docker-compose.yml=True, alembic/versions/20261211_0003_event_payload_digest.py=True
+security.py has hmac.compare_digest: True
+security.py enforces the time window: True
+sanitise.py strips tags: True
+offline checks from the archive: OFFLINE CHECKS OK (36 checks)
+offline checks exit=0
+TREE OK

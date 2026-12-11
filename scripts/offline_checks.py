@@ -63,6 +63,7 @@ from handover.crm import StubCrmClient  # noqa: E402
 from handover.crypto import PhoneCipher  # noqa: E402
 from handover.errors import PackageRedactionError, ReplayedEventError  # noqa: E402
 from handover.intake import compute_missing, normalise_intake  # noqa: E402
+from handover.sanitise import MAX_SPECIAL_TERMS_LENGTH  # noqa: E402
 from handover.models import Base, HandoverEvent, SalesHandover  # noqa: E402
 from handover.notifications import DbRecordingNotifier  # noqa: E402
 from handover.ports import FixtureDirectory  # noqa: E402
@@ -272,7 +273,20 @@ def main() -> int:
     else:
         check("a non-string special_terms is rejected", False)
 
-    print("== 6 phone numbers are only ever stored as v1: ciphertext ==")
+    print("== 6 free text is stripped of markup and capped in length ==")
+    parts = normalise_intake({"on_site_contact": {"name": "<script>alert(1)</script>", "phone": "13900001001"}}, cipher)
+    check("a script tag is stripped from the contact name", parts["on_site_contact"]["name"] == "alert(1)")
+    check("no angle brackets survive", "<" not in parts["on_site_contact"]["name"])
+    parts = normalise_intake({"special_terms": "<b>x</b>周末施工"}, cipher)
+    check("markup inside special_terms is stripped", parts["special_terms"] == "x周末施工")
+    try:
+        normalise_intake({"special_terms": "特" * (MAX_SPECIAL_TERMS_LENGTH + 1)}, cipher)
+    except Exception as exc:
+        check("an over-long special_terms is refused with a 422", getattr(exc, "status_code", None) == 422)
+    else:
+        check("an over-long special_terms is refused with a 422", False)
+
+    print("== 7 phone numbers are only ever stored as v1: ciphertext ==")
     stored_form = normalise_intake(intake, cipher)
     ciphertext = stored_form["on_site_contact"]["phone_ciphertext"]
     check("the stored phone carries the v1: prefix", ciphertext.startswith("v1:"))
@@ -280,7 +294,7 @@ def main() -> int:
     check("the ciphertext decrypts back", cipher.decrypt(ciphertext) == "13900001001")
     check("the display mask hides the middle digits", cipher.mask("13900001001") == "139****1001")
 
-    print("== 7 logging never echoes a credential ==")
+    print("== 8 logging never echoes a credential ==")
     from handover.logging_utils import install_secret_masking, register_secret
 
     install_secret_masking()
@@ -300,7 +314,7 @@ def main() -> int:
     check("the credential is masked in the log stream", all("offline-check-key" not in line for line in records))
     check("the mask itself is visible", any("***" in line for line in records))
 
-    print("== 8 scope: another organisation cannot read the handover ==")
+    print("== 9 scope: another organisation cannot read the handover ==")
     from handover.errors import ForbiddenError
 
     stranger = Actor(actor_id=uuid.uuid4(), role="sales_admin", org_id=uuid.uuid4(), site_ids=frozenset(), via="dev")

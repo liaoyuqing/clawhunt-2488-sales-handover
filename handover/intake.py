@@ -11,6 +11,12 @@ from .constants import (
 )
 from .crypto import PhoneCipher
 from .errors import IntakeValidationError
+from .sanitise import (
+    MAX_CONTACT_NAME_LENGTH,
+    MAX_CONTACT_TITLE_LENGTH,
+    MAX_SPECIAL_TERMS_LENGTH,
+    clean_text,
+)
 
 _ALLOWED_KEYS = set(REQUIRED_INTAKE_FIELDS)
 _CONTACT_KEYS = {"name", "title", "phone"}
@@ -95,9 +101,16 @@ def _normalise_contact(
                 field="on_site_contact.phone",
             )
         phone_ciphertext = cipher.encrypt(phone)
+    # Free text never reaches storage with markup in it: the name and title are
+    # stripped to plain text and capped, so a renderer that forgets to escape
+    # still has nothing to execute.
     return {
-        "name": str(name).strip(),
-        "title": str(title).strip(),
+        "name": clean_text(
+            str(name), field="on_site_contact.name", max_length=MAX_CONTACT_NAME_LENGTH
+        ),
+        "title": clean_text(
+            str(title), field="on_site_contact.title", max_length=MAX_CONTACT_TITLE_LENGTH
+        ),
         "phone_ciphertext": phone_ciphertext,
     }
 
@@ -179,7 +192,15 @@ def normalise_intake(
                     "special_terms must be a string, use 无 when there is none",
                     field="special_terms",
                 )
-            stored["special_terms"] = terms.strip()
+            cleaned = clean_text(
+                terms, field="special_terms", max_length=MAX_SPECIAL_TERMS_LENGTH
+            )
+            # A value made only of markup cleans down to nothing, so it counts as
+            # blank and lands in missing_fields instead of being stored empty.
+            if cleaned:
+                stored["special_terms"] = cleaned
+            else:
+                stored.pop("special_terms", None)
 
     # "无" is a real answer, so it must never be treated as blank by storage.
     if stored.get("special_terms") == SPECIAL_TERMS_NONE:

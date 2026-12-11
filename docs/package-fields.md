@@ -84,7 +84,13 @@
 | `on_site_contact` | object | `{"name", "title", "phone_ciphertext"}`；`name` 与手机号二者缺一不可 |
 | `headcount` | int ≥ 1 | 入驻人数 |
 | `access_card_count` | int ≥ 0 | 门禁卡数量 |
-| `special_terms` | string | 特殊约定；**没有也必须填“无”**，空白视为缺失 |
+| `special_terms` | string，≤ 500 字 | 特殊约定；**没有也必须填“无”**，空白视为缺失 |
+
+自由文本（`on_site_contact.name` ≤ 64、`on_site_contact.title` ≤ 64、
+`special_terms` ≤ 500）在入库前统一净化：先做 HTML 实体解码，再剥掉尖括号
+标签与零宽/双向控制符，最后压缩空白；超限直接 422 并回传 `field` 与
+`max_length`。因此落库与下发的都是纯文本，前端按纯文本渲染即可，不必依赖
+转义。只由标签组成的值净化后为空，按“缺失”计入 `missing_fields`。
 
 规范化顺序固定为 `move_in_date → on_site_contact → headcount →
 access_card_count → special_terms`，同一输入永远得到同一 `missing_fields`

@@ -1,0 +1,9 @@
+== hygiene scan of 56 tracked files ==
+findings: 0
+
+.env.example declares 9 variables; credential variables empty: True
+variable names: HANDOVER_DATABASE_URL, HANDOVER_PHONE_KEY, HANDOVER_PHONE_KEY_PREV, HANDOVER_IDENTITY_MODE, HANDOVER_GATEWAY_TOKEN, HANDOVER_EVENT_SIGNING_SECRET, HANDOVER_REPLAY_WINDOW_SECONDS, HANDOVER_MAX_PAGE_SIZE, HANDOVER_CRM_STUB_MODE
+the database template carries no password: True
+HYGIENE OK
+
+hygiene exit=0

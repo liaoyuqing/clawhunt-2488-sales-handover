@@ -26,6 +26,13 @@ from .constants import (
 )
 from .crypto import PhoneCipher
 from .errors import PackageRedactionError
+from .sanitise import (
+    MAX_ADVISOR_NOTE_LENGTH,
+    MAX_COMPANY_TEXT_LENGTH,
+    MAX_CONTACT_NAME_LENGTH,
+    MAX_CONTACT_TITLE_LENGTH,
+    strip_markup,
+)
 from .ports import SourceDirectory
 
 
@@ -181,8 +188,8 @@ def build_package(
     for contact in directory.list_contacts(org_id, lead_id):
         contacts.append(
             {
-                "name": contact.name,
-                "title": contact.title,
+                "name": strip_markup(contact.name)[:MAX_CONTACT_NAME_LENGTH],
+                "title": strip_markup(contact.title)[:MAX_CONTACT_TITLE_LENGTH],
                 "phone_ciphertext": cipher.encrypt(contact.phone),
             }
         )
@@ -197,9 +204,9 @@ def build_package(
         "company": None
         if company is None
         else {
-            "company_name": company.company_name,
+            "company_name": strip_markup(company.company_name)[:MAX_CONTACT_NAME_LENGTH],
             "unified_social_credit_code": company.unified_social_credit_code,
-            "industry": company.industry,
+            "industry": strip_markup(company.industry)[:MAX_COMPANY_TEXT_LENGTH],
             "employee_scale": company.employee_scale,
         },
         "contacts": contacts,
@@ -207,7 +214,10 @@ def build_package(
         "visits": _visits_summary(visits),
         "advisor_note": None
         if note is None
-        else {"text": note.text, "updated_at": note.updated_at.isoformat()},
+        else {
+            "text": strip_markup(note.text)[:MAX_ADVISOR_NOTE_LENGTH],
+            "updated_at": note.updated_at.isoformat(),
+        },
         "intake": intake,
         "generated_at": generated_at.isoformat(),
         "source_warnings": warnings,

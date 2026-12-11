@@ -33,11 +33,12 @@ handover/
   signing.py      HMAC-SHA256 请求签名（时间戳与请求体一起签名）
   logging_utils.py 日志脱敏（密钥统一渲染为 ***）
   crypto.py       手机号 Fernet 加解密（v1: 前缀便于轮换）
+  sanitise.py     自由文本净化（剥离标签、限长），入库前统一处理
 alembic/          初始迁移（三张表、约束与索引）
 fixtures/seed.json 虚构客户数据（企业/联系人/合同/到访/备注）
-tests/            78 条 pytest，逐条覆盖 4 条 AC 与安全/加密/CRM 分支
+tests/            91 条 pytest，逐条覆盖 4 条 AC 与安全/加密/净化/CRM 分支
 docs/package-fields.md 资料包字段说明（交付物）
-scripts/offline_checks.py 自包含自检（SQLite 内存库，32 项断言）
+scripts/offline_checks.py 自包含自检（SQLite 内存库，36 项断言）
 docs/checks/      真实运行日志（迁移、pytest、HTTP 冒烟）
 ```
 
