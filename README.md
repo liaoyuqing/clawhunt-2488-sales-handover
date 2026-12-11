@@ -37,9 +37,9 @@ handover/
   sanitise.py     自由文本净化（剥离标签、限长），入库前统一处理
 alembic/          初始迁移（三张表、约束与索引）
 fixtures/seed.json 虚构客户数据（企业/联系人/合同/到访/备注，owners 给出归属组织）
-tests/            97 条 pytest，逐条覆盖 4 条 AC 与安全/加密/净化/CRM/租户隔离分支
+tests/            102 条 pytest，逐条覆盖 4 条 AC 与安全/加密/净化/CRM/租户隔离分支
 docs/package-fields.md 资料包字段说明（交付物）
-scripts/offline_checks.py 自包含自检（SQLite 内存库，57 项断言）
+scripts/offline_checks.py 自包含自检（SQLite 内存库，60 项断言）
 docs/checks/      真实运行日志（迁移、pytest、HTTP 冒烟）
 ```
 
@@ -103,13 +103,17 @@ python -m uvicorn handover.main:app --host "$HANDOVER_HOST" --port "$HANDOVER_PO
 }
 ```
 
-事件体只承载 `contract_id`，`event_id` 与 `occurred_at` 在信封上。其余字段
-（`lead_id`、`site_id`、`sales_rep_id`、企业、联系人、合同摘要、到访、备注）
-全部由 `handover/ports.py` 的读模型按 `contract_id` 查得，入驻必填项只来自
-`POST /api/v1/handovers/{id}/intake` 的补充表单——事件里多写的键不会被读取。
-四个标识的归属组织必须与 `org_id` 相同，否则整条事件以 403 `foreign_identifier`
-拒绝且不落库；`contract_id` 在本组织查不到则为 404，认领时指定的会员经理同样
-要过这道校验。
+事件体只承载 `contract_id`，`event_id` 与 `occurred_at` 在信封上。
+`handover/service.py` 的 `_identifiers` 只按 `EVENT_ROUTING_FIELDS`（仅
+`contract_id`）投影一次，payload 里的 `sales_rep_id` 没有读取分支，因此一律
+忽略。交接单的 `lead_id`/`site_id`/`sales_rep_id` 只来自
+`ContractSnapshot`（`handover/routing.py` 的 `routing_for_signed`），
+`contract_id` 则由事件给出、用于取合同，四个标识再逐个过同 org 名录校验；
+企业、联系人、合同摘要、到访、备注按 `contract_id`
+查读模型，入驻必填项只来自 `POST /api/v1/handovers/{id}/intake` 的补充表单。
+校验失败（未知或异租户）一律 403 `foreign_identifier`，且写库前就拒绝，不落
+inbox 行；`contract_id` 在本组织查不到则为 404。认领时指定的会员经理同样过这道
+校验。
 
 签名示例（`secret` 取自 `HANDOVER_EVENT_SIGNING_SECRET`，`raw_body` 是实际发出的字节）：
 
@@ -172,11 +176,14 @@ pending_claim/returned_for_info --cancel(sales_admin 或合同作废)--> cancell
 资料包字段说明见 `docs/package-fields.md`。两条硬约束：
 
 1. 合同摘要走**白名单**（编号、空间单元与工位、起止日期、付款周期、免租
-   天数），合同模块新增的商业字段不会自动流入；
-2. 装配完成后对整包做**黑名单扫描**，键名或字符串值命中 `floor_price`、
-   `base_price`、`discount`、`rebate`、`底价`、`让利`、`返点`、`折扣` 等
-   词即抛 `PackageRedactionError`，把静默泄漏变成硬失败；补充表单里的
-   特殊约定同样过这道闸。
+   天数），且装配后的**键集合固定为 6 个**（5 个标量 + `spaces`）；多出任何
+   一个键即抛 `PackageRedactionError`，所以不在禁词表里的同义词（如
+   `concession_rate: 0.08`）也无法以数字形式混入；
+2. 整包再过**键 + 值双层判定**：键名归一化（去大小写与分隔符）后与 11 个禁词
+   做**整键相等**，不做子串包含，因此 `price_tier`、`discount_code` 不误伤；
+   字符串值只匹配完整商业短语（`底价 42 万`、`discount rate 0.08`、`concession
+   rate 8%` 等），所以「折扣俱乐部」能过、遗漏在键表外的同义键仍会被值层拦下。
+   补充表单里的特殊约定同样过这道闸。
 
 联系人手机号只以 `v1:` 前缀的 Fernet 密文进入资料包与数据库，读取明文需
 走解密接口并具备对应角色与范围。
@@ -206,7 +213,7 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-预期 `78 passed`。`tests/conftest.py` 用子进程跑 `alembic upgrade head` 建表，
+预期 `102 passed`。`tests/conftest.py` 用子进程跑 `alembic upgrade head` 建表，
 每个用例后 TRUNCATE 三张表，因此用例之间互不污染。
 
 `scripts/smoke.py` 对已启动的进程做真实 HTTP 冒烟（创建、重投、认领、列表、

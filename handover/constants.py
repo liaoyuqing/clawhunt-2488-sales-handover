@@ -66,17 +66,25 @@ PAYMENT_CYCLES: Final = ("monthly", "quarterly", "semiannual", "annual")
 # barrier: a structured leak always arrives as a field name, and a short word
 # such as ``discount`` is unambiguous in a key position.
 FORBIDDEN_COMMERCIAL_KEYS: Final = (
+    # whole-key equality after normalisation; every refused spelling is listed
     "floor_price",
+    "floor_price_cents",
     "base_price",
+    "base_price_cents",
     "bottom_price",
+    "bottom_price_cents",
     "discount",
+    "discount_rate",
+    "discount_pct",
     "rebate",
+    "rebate_rate",
     "commission_rate",
     "net_rate",
     "底价",
     "让利",
     "返点",
     "折扣",
+    "折扣率",
 )
 
 # Free text is different: a legitimate company name may well contain a short

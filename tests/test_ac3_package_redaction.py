@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
 from helpers import CONTRACT_A, LEAD_A, ORG, REP_A, SITE_A, create_handover, headers
-from handover.assembly import assert_no_commercial_terms, build_package
+from handover.assembly import (
+    assert_no_commercial_terms,
+    build_package,
+    redact_commercial_terms,
+)
 from handover.constants import CONTRACT_SUMMARY_KEYS, FORBIDDEN_COMMERCIAL_KEYS
 from handover.crypto import PhoneCipher
 from handover.errors import PackageRedactionError
@@ -27,17 +32,23 @@ def walk_keys(value, path="$"):
             yield from walk_keys(item, f"{path}[{index}]")
 
 
+def normalise(text):
+    """Mirror the assembled guard: letters and digits only, case dropped."""
+
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]", "", str(text).lower())
+
+
 def test_package_has_no_commercial_keys_or_text(client):
     handover_id = create_handover(client)
     body = client.get(f"/api/v1/handovers/{handover_id}", headers=headers()).json()
     package = body["package"]
 
-    # Keys are checked against the whole forbidden list; free text goes through
-    # the same guard the assembler uses (full commercial phrases only), so a
-    # legitimate company name containing a short word is not a failure.
-    lowered = tuple(term.lower() for term in FORBIDDEN_COMMERCIAL_KEYS)
+    # Keys are compared by whole-key equality (case and separators dropped);
+    # free text goes through the same guard the assembler uses (full phrases
+    # only), so a legitimate company name containing a short word passes.
+    forbidden = {normalise(term) for term in FORBIDDEN_COMMERCIAL_KEYS}
     for path, key, value in walk_keys(package):
-        assert not any(term in key.lower() for term in lowered), path
+        assert normalise(key) not in forbidden, path
     assert_no_commercial_terms(package)
 
     serialised = json.dumps(package, ensure_ascii=False).lower()
@@ -124,6 +135,41 @@ def test_a_legitimate_company_name_with_a_short_term_is_accepted():
     assert_no_commercial_terms(package)  # must not raise
 
 
+def test_keys_that_merely_share_a_commercial_word_are_kept():
+    """Whole-key equality: price_tier / discount_code are not forbidden keys."""
+
+    package = {
+        "pricing_meta": {
+            "price_tier": "A",
+            "discount_code": "PROMO-2027",
+            "net_rate_band": "B",
+            "rebate_code": "R-01",
+        },
+        "contract_summary": {"contract_no": "HT-2027-0041"},
+    }
+    assert_no_commercial_terms(package)  # must not raise
+
+
+def test_an_unlisted_summary_key_is_refused_even_with_a_numeric_value():
+    """The summary is a closed six-key record, so a synonym cannot slip in."""
+
+    for package in (
+        {"contract_summary": {"concession_rate": 0.08}},
+        {"contract_summary": {"contract_no": "HT-2027-0041", "price_tier": "A"}},
+    ):
+        with pytest.raises(PackageRedactionError) as caught:
+            assert_no_commercial_terms(package)
+        assert caught.value.details["path"].startswith("$.contract_summary.")
+
+
+def test_a_phrase_missing_from_the_key_list_is_still_refused_by_value():
+    """A synonym key is caught when its value carries the full phrase."""
+
+    for key in ("concession", "margin", "rebate_policy"):
+        with pytest.raises(PackageRedactionError):
+            assert_no_commercial_terms({"meta": {key: "concession rate 8%"}})
+
+
 def test_a_bare_short_word_in_a_value_is_not_a_leak():
     for value in ("折扣", "discount", "rebate", "Rebate policy", "会员折扣体系"):
         assert_no_commercial_terms({"advisor_note": {"text": value}})
@@ -148,6 +194,14 @@ def test_a_full_commercial_phrase_in_a_value_is_still_refused():
 def test_a_forbidden_key_is_refused_even_with_an_innocent_value():
     for key in ("floor_price", "discount_rate", "rebate", "底价", "让利"):
         with pytest.raises(PackageRedactionError):
-            assert_no_commercial_terms({"contract_summary": {key: "n/a"}})
+            assert_no_commercial_terms({"meta": {key: "n/a"}})
         with pytest.raises(PackageRedactionError):
             assert_no_commercial_terms({"pricing": [{"nested": {key: 1}}]})
+
+
+def test_redaction_drops_exact_keys_and_keeps_lookalikes():
+    cleaned, removed = redact_commercial_terms(
+        {"discount": 0.08, "discount_code": "PROMO-2027", "floor_price_cents": 420000}
+    )
+    assert cleaned == {"discount_code": "PROMO-2027"}
+    assert removed == ["$.discount", "$.floor_price_cents"]

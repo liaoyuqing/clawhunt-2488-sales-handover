@@ -260,26 +260,45 @@ def main() -> int:
     check("the original cancel reason survives", alias.handover.cancel_reason == "contract_voided: 客户撤销签署")
     session.close()
 
-    print("== 4 redaction: keys always, free text only on a full phrase ==")
+    print("== 4 redaction: exact keys, a closed summary, full phrases only ==")
     try:
-        assert_no_commercial_terms({"contract_summary": {"floor_price_cents": 420000}})
+        assert_no_commercial_terms({"meta": {"floor_price_cents": 420000}})
     except PackageRedactionError:
-        check("a forbidden key is refused", True)
+        check("an exact forbidden key is refused", True)
     else:
-        check("a forbidden key is refused", False)
+        check("an exact forbidden key is refused", False)
     assert_no_commercial_terms(
         {
+            "pricing_meta": {
+                "price_tier": "A",
+                "discount_code": "PROMO-2027",
+                "net_rate_band": "B",
+                "rebate_code": "R-01",
+            },
             "company": {"company_name": "折扣俱乐部 Discount Club（虚构）"},
             "advisor_note": {"text": "客户提到门店常年有折扣活动。"},
         }
     )
+    check("keys that merely share a commercial word are kept", True)
     check("a legitimate company name containing a short term is accepted", True)
+    try:
+        assert_no_commercial_terms({"contract_summary": {"concession_rate": 0.08}})
+    except PackageRedactionError:
+        check("an unlisted summary key is refused even with a numeric value", True)
+    else:
+        check("an unlisted summary key is refused even with a numeric value", False)
     try:
         assert_no_commercial_terms({"advisor_note": {"text": "底价 42 万，让利 8%"}})
     except PackageRedactionError:
         check("a full commercial phrase in free text is still refused", True)
     else:
         check("a full commercial phrase in free text is still refused", False)
+    try:
+        assert_no_commercial_terms({"meta": {"margin": "concession rate 8%"}})
+    except PackageRedactionError:
+        check("a synonym key is caught by its full phrase", True)
+    else:
+        check("a synonym key is caught by its full phrase", False)
 
     print("== 5 missing_fields: fixed order and the special_terms three states ==")
     check("all five fields are missing for an empty form", compute_missing(None) == list(REQUIRED_INTAKE_FIELDS))

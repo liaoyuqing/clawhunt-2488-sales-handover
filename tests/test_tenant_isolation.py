@@ -1,14 +1,18 @@
 """r8: an event is a trigger, and every identifier it touches is tenant-checked.
 
-The platform pre-check found two defects in r7: the package could be prefilled
-from the event payload, and a payload identifier was trusted without proving it
-belonged to the contract's organisation. These tests pin both down.
+The payload is read exactly once, by `_identifiers`, which projects only
+`contract_id`; a `sales_rep_id` written on the payload has no reader at all.
+The handover's `sales_rep_id` comes only from the contract snapshot, and the
+directory must confirm it belongs to the event's organisation. These tests pin
+both halves down: the payload value is ignored, and a snapshot value that fails
+the directory check refuses the event before anything is written.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import uuid
 
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -76,12 +80,24 @@ class UnknownContractDirectory(FixtureDirectory):
         return None
 
 
-def test_business_fields_on_the_event_never_reach_the_package(client):
+class UnknownAdvisorDirectory(FixtureDirectory):
+    """The contract names an advisor that is missing from the directory."""
+
+    def get_contract(self, org_id, contract_id):
+        snapshot = super().get_contract(org_id, contract_id)
+        if snapshot is None or contract_id != CONTRACT_A:
+            return snapshot
+        return dataclasses.replace(snapshot, sales_rep_id=uuid.uuid4())
+
+
+def test_business_fields_on_the_event_never_reach_the_package(client, session):
     """The payload may say anything; only the contract id is read.
 
     A sender that puts the move-in form, a phone number, a company profile or
     even another lead/site/advisor on the event must not be able to prefill the
-    handover: those values come from the directory, keyed by the contract.
+    handover: those values come from the directory, keyed by the contract. The
+    forged `sales_rep_id` has no reader, so the stored column must still be the
+    contract's advisor.
     """
 
     forged = {
@@ -106,6 +122,12 @@ def test_business_fields_on_the_event_never_reach_the_package(client):
     assert body["lead_id"] == str(LEAD_A)
     assert body["site_id"] == str(SITE_A)
     assert body["sales_rep_id"] == str(REP_A)
+
+    # DB-level proof: the stored column is the snapshot's advisor, never REP_B
+    stored = session.execute(select(SalesHandover)).scalar_one()
+    assert stored.sales_rep_id == REP_A
+    assert stored.sales_rep_id != REP_B
+    assert str(REP_B) not in json.dumps(body, ensure_ascii=False)
 
     dumped = json.dumps(body["package"], ensure_ascii=False)
     for leaked in ("13900002666", "2030-12-31", "伪造企业", "底价", "入侵者"):
@@ -149,6 +171,23 @@ def test_a_foreign_advisor_is_refused_before_anything_is_written(
     assert error["details"]["field"] == "sales_rep_id"
     assert error["details"]["identifier"] == str(REP_OTHER)
 
+    assert rows(session, SalesHandover) == 0
+    assert rows(session, HandoverEvent) == 0
+
+
+def test_an_advisor_missing_from_the_directory_is_refused(
+    settings, crm_client, session
+):
+    """A snapshot advisor the directory cannot confirm is a 403, not a row."""
+
+    directory = UnknownAdvisorDirectory(settings.fixture_dir)
+    with scoped_client(settings, crm_client, directory) as scoped:
+        response = post_event(scoped, signed_event())
+
+    assert response.status_code == 403, response.text
+    error = response.json()["error"]
+    assert error["code"] == "foreign_identifier"
+    assert error["details"]["field"] == "sales_rep_id"
     assert rows(session, SalesHandover) == 0
     assert rows(session, HandoverEvent) == 0
 

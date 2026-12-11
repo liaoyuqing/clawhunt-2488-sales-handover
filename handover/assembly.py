@@ -60,23 +60,74 @@ def _value_patterns() -> tuple[re.Pattern[str], ...]:
 _VALUE_PATTERNS = _value_patterns()
 
 
+def _key_norm(text: str) -> str:
+    """Reduce a key to its letters and digits, dropping case and separators."""
+
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]", "", text.lower())
+
+
+_FORBIDDEN_KEY_NORMS = tuple(_key_norm(term) for term in FORBIDDEN_COMMERCIAL_KEYS)
+
+# The summary is a closed record: five scalars plus the space list. Every
+# other key is refused even when its value is a number and even when its
+# name never made it into FORBIDDEN_COMMERCIAL_KEYS.
+_SUMMARY_KEYS = frozenset(CONTRACT_SUMMARY_KEYS) | {"spaces"}
+_SPACE_KEYS = frozenset({"unit_code", "workstations"})
+
+
+def _assert_summary_allowlist(package: dict[str, Any]) -> None:
+    """Refuse any contract-summary shape other than the six-key record."""
+
+    summary = package.get("contract_summary")
+    if summary is None:
+        return
+    if not isinstance(summary, dict):
+        raise PackageRedactionError(
+            "contract_summary is not an object", path="$.contract_summary"
+        )
+    unexpected = sorted(set(summary) - _SUMMARY_KEYS)
+    if unexpected:
+        raise PackageRedactionError(
+            "contract_summary carries an unexpected field",
+            path=f"$.contract_summary.{unexpected[0]}",
+        )
+    spaces = summary.get("spaces")
+    if spaces is None:
+        return
+    if not isinstance(spaces, list):
+        raise PackageRedactionError(
+            "contract_summary.spaces is not a list",
+            path="$.contract_summary.spaces",
+        )
+    for index, space in enumerate(spaces):
+        if not isinstance(space, dict) or set(space) != _SPACE_KEYS:
+            raise PackageRedactionError(
+                "contract_summary.spaces carries an unexpected field",
+                path=f"$.contract_summary.spaces[{index}]",
+            )
+
+
 def assert_no_commercial_terms(package: dict[str, Any]) -> None:
     """Raise when a bottom price or a concession rate slipped into a package.
 
-    Two different matching rules on purpose:
+    Three rules on purpose:
 
-    * **keys** are matched against the full forbidden list, substring and
-      case-insensitive, because a field name is unambiguous: ``floor_price``,
-      ``discount_rate`` and ``底价`` are leaks wherever they appear;
+    * the **contract summary** is a closed six-key record; any other key is
+      refused before its value is inspected, so a synonym missing from the
+      forbidden list cannot arrive as a number;
+    * **keys** are compared with the forbidden list by whole-key equality after
+      dropping case and separators, so ``floor_price``, ``discount_rate`` and
+      ``底价`` are refused while ``price_tier`` or ``discount_code`` -- fields
+      that merely share a word -- pass;
     * **string values** are matched against full commercial phrases only, so
       a legitimate company name such as ``折扣俱乐部 Discount Club`` or a
       note that merely mentions ``折扣`` is accepted, while ``底价 42 万``
       and ``discount rate 0.08`` are still refused.
     """
 
-    lowered = tuple(term.lower() for term in FORBIDDEN_COMMERCIAL_KEYS)
+    _assert_summary_allowlist(package)
     for path, key, value in _iter_pairs(package):
-        if any(term in key.lower() for term in lowered):
+        if _key_norm(key) in _FORBIDDEN_KEY_NORMS:
             raise PackageRedactionError("package contains a commercial term", path=path)
         if isinstance(value, str) and any(
             pattern.search(value) for pattern in _VALUE_PATTERNS
@@ -87,15 +138,12 @@ def assert_no_commercial_terms(package: dict[str, Any]) -> None:
 def redact_commercial_terms(value: Any) -> tuple[Any, list[str]]:
     """Return a copy with every commercial term removed, plus the removed paths.
 
-    The same two rules as :func:`assert_no_commercial_terms` apply, but instead
-    of refusing the structure the offending parts are stripped, which is what an
-    audit log needs: it may keep the event for replay detection without keeping
-    a bottom price. A forbidden **key** is dropped whole (its value never
-    reaches storage) and a string carrying a full commercial **phrase** becomes
-    ``[已移除]``. Anything else is copied unchanged.
+    The same key and value rules as :func:`assert_no_commercial_terms` apply,
+    but instead of refusing the structure the offending parts are stripped.
+    A forbidden **key** is dropped whole (its value never reaches storage) and
+    a string carrying a full commercial **phrase** becomes ``[已移除]``.
     """
 
-    lowered = tuple(term.lower() for term in FORBIDDEN_COMMERCIAL_KEYS)
     removed: list[str] = []
 
     def walk(node: Any, path: str) -> Any:
@@ -103,7 +151,7 @@ def redact_commercial_terms(value: Any) -> tuple[Any, list[str]]:
             cleaned: dict[str, Any] = {}
             for key, item in node.items():
                 child = f"{path}.{key}"
-                if any(term in str(key).lower() for term in lowered):
+                if _key_norm(str(key)) in _FORBIDDEN_KEY_NORMS:
                     removed.append(child)
                     continue
                 cleaned[str(key)] = walk(item, child)
