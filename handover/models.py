@@ -149,8 +149,16 @@ class HandoverEvent(Base):
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # The raw payload is NOT stored: it can carry a bottom price or a
+    # concession rate, and an audit table is exactly where such a leak would
+    # survive a request that was otherwise redacted. The digest proves which
+    # event arrived; the redacted copy keeps the replay-relevant shape.
+    payload_sha256: Mapped[str | None] = mapped_column(String(64))
     payload: Mapped[dict[str, Any]] = mapped_column(
         JSONType, nullable=False, server_default="{}"
+    )
+    redacted_fields: Mapped[list[str]] = mapped_column(
+        JSONType, nullable=False, server_default="[]"
     )
 
 

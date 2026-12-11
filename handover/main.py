@@ -31,9 +31,11 @@ def create_app(
     register_secret(settings.event_signing_secret)
     register_secret(settings.gateway_token)
     register_secret(settings.phone_key)
+    for retired in settings.phone_key_previous:
+        register_secret(retired)
     app = FastAPI(title="Sales handover", version="1.0.0")
     app.state.settings = settings
-    app.state.cipher = PhoneCipher(settings.phone_key)
+    app.state.cipher = PhoneCipher(settings.phone_key, settings.phone_key_previous)
     # Replay cache for the event entry: signature -> expiry (Unix seconds).
     app.state.seen_event_signatures = {}
     app.state.directory = directory or FixtureDirectory(settings.fixture_dir)

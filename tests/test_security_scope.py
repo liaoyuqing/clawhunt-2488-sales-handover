@@ -287,3 +287,66 @@ def test_the_signature_fingerprint_is_persisted_with_the_event(client, session):
         text("select signature from sales_handover_events")
     ).scalars().all()
     assert digest in stored
+
+
+def test_the_inbox_never_stores_a_commercial_term(client, session):
+    """An event may carry a bottom price; the audit row must not keep it."""
+
+    from sqlalchemy import text
+
+    envelope = signed_event()
+    envelope["payload"]["floor_price_cents"] = 420000
+    envelope["payload"]["note"] = "底价 42 万，让利 8%"
+    body = event_body(envelope)
+    sent_at = int(time.time())
+    digest = sign_body(SIGNING_SECRET, body, sent_at)
+
+    response = client.post(
+        "/api/v1/events",
+        content=body,
+        headers=service_headers(body, signature=digest, timestamp=sent_at),
+    )
+    assert response.status_code == 201, response.text
+
+    dumped = "".join(
+        session.execute(text("select payload::text from sales_handover_events")).scalars().all()
+    )
+    assert "底价" not in dumped
+    assert "floor_price_cents" not in dumped
+    assert "让利" not in dumped
+
+    digests = session.execute(
+        text("select payload_sha256 from sales_handover_events")
+    ).scalars().all()
+    assert any(len(value or "") == 64 for value in digests)
+
+    removed = "".join(
+        session.execute(text("select redacted_fields::text from sales_handover_events"))
+        .scalars()
+        .all()
+    )
+    assert "floor_price" in removed
+
+
+def test_the_inbox_keeps_a_legitimate_company_name(client, session):
+    """Redaction must not eat ordinary text that merely mentions a short word."""
+
+    from sqlalchemy import text
+
+    envelope = signed_event()
+    envelope["payload"]["company"] = {"company_name": "折扣俱乐部 Discount Club（虚构）"}
+    body = event_body(envelope)
+    sent_at = int(time.time())
+    digest = sign_body(SIGNING_SECRET, body, sent_at)
+
+    response = client.post(
+        "/api/v1/events",
+        content=body,
+        headers=service_headers(body, signature=digest, timestamp=sent_at),
+    )
+    assert response.status_code == 201, response.text
+
+    dumped = "".join(
+        session.execute(text("select payload::text from sales_handover_events")).scalars().all()
+    )
+    assert "折扣俱乐部 Discount Club（虚构）" in dumped

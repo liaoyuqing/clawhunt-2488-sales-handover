@@ -37,7 +37,7 @@ alembic/          初始迁移（三张表、约束与索引）
 fixtures/seed.json 虚构客户数据（企业/联系人/合同/到访/备注）
 tests/            78 条 pytest，逐条覆盖 4 条 AC 与安全/加密/CRM 分支
 docs/package-fields.md 资料包字段说明（交付物）
-scripts/offline_checks.py 零依赖自检（SQLite 内存库，26 项断言）
+scripts/offline_checks.py 自包含自检（SQLite 内存库，32 项断言）
 docs/checks/      真实运行日志（迁移、pytest、HTTP 冒烟）
 ```
 
@@ -177,11 +177,11 @@ pending_claim/returned_for_info --cancel(sales_admin 或合同作废)--> cancell
 有两条路径，按需要选：
 
 ```bash
-python scripts/offline_checks.py   # 零外部依赖：SQLite 内存库 + 同一套业务代码
+python scripts/offline_checks.py   # 只需 SQLAlchemy + cryptography；不需 PG/Alembic/psycopg/uvicorn
 python -m pytest -q                # 全量：需要 PostgreSQL 16
 ```
 
-**离线自检**（`scripts/offline_checks.py`）不连任何数据库、不读任何环境变量：
+**离线自检**（`scripts/offline_checks.py`）只需 `SQLAlchemy` 与 `cryptography`（均在 `requirements.txt`），**不需要** PostgreSQL / Alembic / psycopg / uvicorn / 网络；不连任何数据库、不读任何环境变量：
 它用 `create_engine("sqlite://")` + `StaticPool` 从 ORM 元数据建表，再驱动
 **同一份** service / assembly / intake / crypto 代码，覆盖幂等、重放、认领与作废、
 脱敏口径、`missing_fields` 顺序与 `special_terms` 三态、手机号密文与日志脱敏。

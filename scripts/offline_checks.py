@@ -1,22 +1,26 @@
-"""Zero-dependency self-check: run the core logic on an in-memory SQLite database.
+"""Self-contained self-check: run the core logic on an in-memory SQLite database.
 
 ``pytest`` needs PostgreSQL 16 because the schema, the CHECK constraints and the
 ``ON CONFLICT`` upserts are exercised against the real dialect. This script is
 the complement the reviewer asked for: it builds the same tables from the ORM
 metadata on SQLite, drives the *same* service, assembly, intake and crypto code,
-and asserts the behaviour that does not depend on PostgreSQL. Nothing outside
-the standard library plus the project requirements is used, and no environment
-variable, server or network access is required.
+and asserts the behaviour that does not depend on PostgreSQL.
+
+Requires: SQLAlchemy>=2.0, cryptography (both in requirements.txt).
+No PostgreSQL, no Alembic, no psycopg, no uvicorn, no network.
 
     python scripts/offline_checks.py
 
 Exit code 0 and a final ``OFFLINE CHECKS OK (N checks)`` line mean every check
-passed. The PostgreSQL migration is untouched: this script creates its schema
-from ``handover.models.Base.metadata``, not from Alembic.
+passed; exit code 2 means a required package is missing. The PostgreSQL
+migration is untouched: this script creates its schema from
+``handover.models.Base.metadata``, not from Alembic.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import sys
@@ -33,6 +37,20 @@ os.environ.setdefault("HANDOVER_DATABASE_URL", "sqlite://")
 os.environ.setdefault("HANDOVER_PHONE_KEY", "0" * 43 + "=")
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("HANDOVER_IDENTITY_MODE", "dev")
+
+MISSING: list[str] = []
+try:  # friendly dependency check instead of a bare ImportError traceback
+    import sqlalchemy  # noqa: F401
+except ImportError:
+    MISSING.append("SQLAlchemy")
+try:
+    import cryptography  # noqa: F401
+except ImportError:
+    MISSING.append("cryptography")
+if MISSING:
+    print("OFFLINE CHECKS SKIPPED: missing " + ", ".join(MISSING))
+    print("install them with:  pip install -r requirements.txt")
+    raise SystemExit(2)
 
 from cryptography.fernet import Fernet  # noqa: E402
 from sqlalchemy import create_engine, select  # noqa: E402
@@ -95,15 +113,17 @@ def signed_event(
     event_type: str = "sales.contract_signed",
     org_id: uuid.UUID | None = None,
     signature: str | None = None,
+    payload: dict | None = None,
 ) -> EventRequest:
-    payload: dict = {
-        "contract_id": str(contract_id or uuid.uuid4()),
-        "lead_id": str(uuid.uuid4()),
-        "site_id": str(uuid.uuid4()),
-        "sales_rep_id": str(uuid.uuid4()),
-    }
-    if intake is not None:
-        payload["intake"] = intake
+    if payload is None:
+        payload = {
+            "contract_id": str(contract_id or uuid.uuid4()),
+            "lead_id": str(uuid.uuid4()),
+            "site_id": str(uuid.uuid4()),
+            "sales_rep_id": str(uuid.uuid4()),
+        }
+        if intake is not None:
+            payload["intake"] = intake
     return EventRequest(
         event_id=event_id or uuid.uuid4(),
         event_type=event_type,
@@ -290,6 +310,32 @@ def main() -> int:
         check("a cross-organisation actor is refused", True)
     else:
         check("a cross-organisation actor is refused", False)
+
+    print("== 9 event inbox keeps a digest, never a commercial term ==")
+    session = make_session()
+    service = service_for(session, cipher)
+    leaky = signed_event(
+        payload={
+            "contract_id": str(uuid.uuid4()),
+            "lead_id": str(uuid.uuid4()),
+            "site_id": str(uuid.uuid4()),
+            "sales_rep_id": str(uuid.uuid4()),
+            "floor_price_cents": 420000,
+            "note": "底价 42 万，让利 8%",
+            "company": {"company_name": "折扣俱乐部 Discount Club（虚构）"},
+        }
+    )
+    service.handle_event(leaky)
+    row = session.execute(select(HandoverEvent)).scalars().one()
+    check("the raw payload is not stored", "底价 42 万" not in json.dumps(row.payload, ensure_ascii=False))
+    check("the forbidden key is dropped", "floor_price_cents" not in row.payload)
+    check("the redaction is recorded", any("floor_price" in path for path in row.redacted_fields))
+    check("a digest of the original is kept", len(row.payload_sha256 or "") == 64)
+    check("the digest matches the payload that arrived", row.payload_sha256 == hashlib.sha256(
+        json.dumps(leaky.payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest())
+    check("a legitimate company name survives", row.payload["company"]["company_name"] == "折扣俱乐部 Discount Club（虚构）")
+    session.close()
 
     print("")
     print(f"OFFLINE CHECKS OK ({CHECKS} checks)")

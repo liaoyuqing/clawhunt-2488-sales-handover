@@ -21,6 +21,7 @@ from .constants import (
     CONTRACT_SUMMARY_KEYS,
     FORBIDDEN_COMMERCIAL_KEYS,
     FORBIDDEN_VALUE_PATTERNS,
+    REDACTED_MARK,
     SCHEMA_VERSION,
 )
 from .crypto import PhoneCipher
@@ -74,6 +75,42 @@ def assert_no_commercial_terms(package: dict[str, Any]) -> None:
             pattern.search(value) for pattern in _VALUE_PATTERNS
         ):
             raise PackageRedactionError("package contains a commercial term", path=path)
+
+
+def redact_commercial_terms(value: Any) -> tuple[Any, list[str]]:
+    """Return a copy with every commercial term removed, plus the removed paths.
+
+    The same two rules as :func:`assert_no_commercial_terms` apply, but instead
+    of refusing the structure the offending parts are stripped, which is what an
+    audit log needs: it may keep the event for replay detection without keeping
+    a bottom price. A forbidden **key** is dropped whole (its value never
+    reaches storage) and a string carrying a full commercial **phrase** becomes
+    ``[已移除]``. Anything else is copied unchanged.
+    """
+
+    lowered = tuple(term.lower() for term in FORBIDDEN_COMMERCIAL_KEYS)
+    removed: list[str] = []
+
+    def walk(node: Any, path: str) -> Any:
+        if isinstance(node, dict):
+            cleaned: dict[str, Any] = {}
+            for key, item in node.items():
+                child = f"{path}.{key}"
+                if any(term in str(key).lower() for term in lowered):
+                    removed.append(child)
+                    continue
+                cleaned[str(key)] = walk(item, child)
+            return cleaned
+        if isinstance(node, list):
+            return [walk(item, f"{path}[{index}]") for index, item in enumerate(node)]
+        if isinstance(node, str) and any(
+            pattern.search(node) for pattern in _VALUE_PATTERNS
+        ):
+            removed.append(path)
+            return REDACTED_MARK
+        return node
+
+    return walk(value, "$"), removed
 
 
 def _contract_summary(raw: Any) -> dict[str, Any] | None:

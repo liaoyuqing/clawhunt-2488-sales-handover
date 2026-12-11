@@ -95,3 +95,30 @@ def test_supplemented_contact_phone_is_encrypted_too(client, session):
     assert phone.json()["phone"] == PLAINTEXT
     stored = session.get(SalesHandover, uuid.UUID(handover_id))
     assert "13800009999" not in json.dumps(stored.intake, ensure_ascii=False)
+
+
+def test_a_rotated_key_still_decrypts_the_old_ciphertext(settings):
+    """Rotation: the new key encrypts, the retired key keeps old values readable."""
+
+    old_key = Fernet.generate_key().decode()
+    new_key = Fernet.generate_key().decode()
+
+    legacy = PhoneCipher(old_key).encrypt(PLAINTEXT)
+    assert legacy.startswith("v1:")
+
+    rotated = PhoneCipher(new_key, [old_key])
+    assert rotated.decrypt(legacy) == PLAINTEXT
+
+    fresh = rotated.encrypt(PLAINTEXT)
+    assert PhoneCipher(new_key).decrypt(fresh) == PLAINTEXT
+    with pytest.raises(PhoneDecryptionError):
+        PhoneCipher(old_key).decrypt(fresh)
+
+
+def test_without_the_retired_key_old_ciphertext_is_unreadable():
+    """The fallback is opt-in: dropping the old key really does cut access."""
+
+    old_key = Fernet.generate_key().decode()
+    legacy = PhoneCipher(old_key).encrypt(PLAINTEXT)
+    with pytest.raises(PhoneDecryptionError):
+        PhoneCipher(Fernet.generate_key().decode()).decrypt(legacy)

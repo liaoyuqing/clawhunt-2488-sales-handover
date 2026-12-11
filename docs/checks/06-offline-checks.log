@@ -32,7 +32,14 @@
   ok  the mask itself is visible
 == 8 scope: another organisation cannot read the handover ==
   ok  a cross-organisation actor is refused
+== 9 event inbox keeps a digest, never a commercial term ==
+  ok  the raw payload is not stored
+  ok  the forbidden key is dropped
+  ok  the redaction is recorded
+  ok  a digest of the original is kept
+  ok  the digest matches the payload that arrived
+  ok  a legitimate company name survives
 
-OFFLINE CHECKS OK (26 checks)
+OFFLINE CHECKS OK (32 checks)
 
 offline-checks exit=0

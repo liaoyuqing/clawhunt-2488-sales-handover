@@ -29,6 +29,7 @@ def _positive_int(name: str, default: int) -> int:
 class Settings:
     database_url: str
     phone_key: str
+    phone_key_previous: tuple[str, ...] = ()
     app_env: str = ""
     identity_mode: str = "gateway"
     gateway_token: str = ""
@@ -46,6 +47,13 @@ class Settings:
         phone_key = os.environ.get("HANDOVER_PHONE_KEY", "").strip()
         if not phone_key:
             raise ConfigError("HANDOVER_PHONE_KEY is not set")
+        # Retired keys, newest first: decryption falls back through them so a
+        # value written before a rotation still resolves while it is re-encrypted.
+        phone_key_previous = tuple(
+            item.strip()
+            for item in os.environ.get("HANDOVER_PHONE_KEY_PREV", "").split(",")
+            if item.strip()
+        )
         app_env = os.environ.get("APP_ENV", "").strip().lower()
         identity_mode = os.environ.get("HANDOVER_IDENTITY_MODE", "gateway").strip().lower()
         if identity_mode not in ("gateway", "dev"):
@@ -66,6 +74,7 @@ class Settings:
         return cls(
             database_url=database_url,
             phone_key=phone_key,
+            phone_key_previous=phone_key_previous,
             app_env=app_env,
             identity_mode=identity_mode,
             gateway_token=os.environ.get("HANDOVER_GATEWAY_TOKEN", "").strip(),

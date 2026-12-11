@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -11,7 +13,11 @@ from typing import Any
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from .assembly import assert_no_commercial_terms, build_package
+from .assembly import (
+    assert_no_commercial_terms,
+    build_package,
+    redact_commercial_terms,
+)
 from .constants import (
     ALL_STATUSES,
     CRM_FAILED,
@@ -142,6 +148,18 @@ class HandoverService:
         )
 
     def _record_event(self, request: EventRequest, contract_id: uuid.UUID) -> uuid.UUID | None:
+        """Store the audit row without storing the commercial payload.
+
+        The digest identifies the exact bytes that were consumed, so an audit
+        can still answer "was this the event we processed?" while the table
+        keeps only a redacted copy. ``redacted_fields`` lists every path the
+        redaction removed, which is what an operator needs to see.
+        """
+
+        redacted, removed = redact_commercial_terms(request.payload)
+        digest = hashlib.sha256(
+            json.dumps(request.payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
         return insert_ignore(
             self.session,
             HandoverEvent,
@@ -153,7 +171,9 @@ class HandoverService:
                 "outcome": "received",
                 "signature": request.signature,
                 "occurred_at": request.occurred_at,
-                "payload": request.payload,
+                "payload": redacted,
+                "payload_sha256": digest,
+                "redacted_fields": removed,
             },
             ["event_id"],
         )

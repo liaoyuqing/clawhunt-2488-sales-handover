@@ -1,17 +1,17 @@
-== anonymous codeload tarball ==
-codeload status=200 bytes=49423
-files=48
-handover/signing.py=True handover/logging_utils.py=True
-security.py compare_digest=True window=True ts_bound=True
-== alembic upgrade head ==
-alembic exit=0
-== pytest ==
-last line: 70 passed in 16.16s
-pytest exit=0
-== live smoke ==
-truncate exit=0
-last line: SMOKE OK
-smoke exit=0
-REMOTE-RERUN OK
+# anonymous codeload verification of the pushed tree
+$ curl -sSL https://codeload.github.com/liaoyuqing/clawhunt-2488-sales-handover/tar.gz/refs/heads/main
+codeload status=200 bytes=57729
+files=53
+scripts/offline_checks.py=True docs/checks/06-offline-checks.log=True docker-compose.yml=True handover/upsert.py=True alembic/versions/20261211_0002_event_signature.py=True
+handover/assembly.py uses _VALUE_PATTERNS=True pattern.search=True
+handover/constants.py FORBIDDEN_VALUE_PATTERNS=True end_date in CONTRACT_SUMMARY_KEYS=True
 
-remote-rerun exit=0
+# every tracked file compared against the archive (git blob sha, CRLF normalised)
+tracked=53 missing=0 differing=0
+
+# the archive is self-contained: the offline suite runs straight out of it
+$ python scripts/offline_checks.py   (cwd = extracted archive)
+OFFLINE CHECKS OK (26 checks)
+offline-checks exit=0
+
+REMOTE-RERUN OK

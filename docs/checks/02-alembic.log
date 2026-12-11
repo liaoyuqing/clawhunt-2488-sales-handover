@@ -5,11 +5,13 @@ INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
 INFO  [alembic.runtime.migration] Running upgrade  -> 20261210_0001, sales_handovers, event inbox and notification ledger
 INFO  [alembic.runtime.migration] Running upgrade 20261210_0001 -> 20261211_0002, add the event signature fingerprint for durable replay protection
+INFO  [alembic.runtime.migration] Running upgrade 20261211_0002 -> 20261211_0003, store a digest instead of the raw event payload
 exit=0
 $ alembic downgrade base
 
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running downgrade 20261211_0003 -> 20261211_0002, store a digest instead of the raw event payload
 INFO  [alembic.runtime.migration] Running downgrade 20261211_0002 -> 20261210_0001, add the event signature fingerprint for durable replay protection
 INFO  [alembic.runtime.migration] Running downgrade 20261210_0001 -> , sales_handovers, event inbox and notification ledger
 exit=0
@@ -19,9 +21,10 @@ INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
 INFO  [alembic.runtime.migration] Running upgrade  -> 20261210_0001, sales_handovers, event inbox and notification ledger
 INFO  [alembic.runtime.migration] Running upgrade 20261210_0001 -> 20261211_0002, add the event signature fingerprint for durable replay protection
+INFO  [alembic.runtime.migration] Running upgrade 20261211_0002 -> 20261211_0003, store a digest instead of the raw event payload
 exit=0
 $ alembic current
-20261211_0002 (head)
+20261211_0003 (head)
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
 exit=0

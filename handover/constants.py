@@ -93,6 +93,9 @@ FORBIDDEN_VALUE_PATTERNS: Final = (
     r"rebate\s*[:：]?\s*\d",
 )
 
+# What a stripped commercial value becomes in an audit copy of an event.
+REDACTED_MARK: Final = "[已移除]"
+
 # Fields copied verbatim from the contract source into the package summary.
 CONTRACT_SUMMARY_KEYS: Final = (
     "contract_no",
