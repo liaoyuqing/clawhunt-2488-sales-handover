@@ -34,9 +34,10 @@ sys.path.insert(0, str(REPO_ROOT))
 # The service reads its settings from the environment at import time; give it
 # harmless local values so the module graph loads without a live database.
 os.environ.setdefault("HANDOVER_DATABASE_URL", "sqlite://")
-os.environ.setdefault("HANDOVER_PHONE_KEY", "0" * 43 + "=")
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("HANDOVER_IDENTITY_MODE", "dev")
+# HANDOVER_PHONE_KEY is deliberately NOT set here: no fixed key ever ships in
+# this repository. See the ephemeral key block below.
 
 MISSING: list[str] = []
 try:  # friendly dependency check instead of a bare ImportError traceback
@@ -53,6 +54,19 @@ if MISSING:
     raise SystemExit(2)
 
 from cryptography.fernet import Fernet  # noqa: E402
+
+# A key written into the repository is a key every reader holds, and a
+# deployment that forgot to export one would still decrypt with it. So the
+# offline check never hard-codes a key: when HANDOVER_PHONE_KEY is not
+# exported, this run generates a throwaway key in memory — ephemeral, never
+# written to disk, never used by the served application, and different on
+# every run. ``Settings.from_env`` still refuses to start without an exported
+# key, so the application itself has no default path.
+EPHEMERAL_PHONE_KEY = False
+if not os.environ.get("HANDOVER_PHONE_KEY", "").strip():
+    os.environ["HANDOVER_PHONE_KEY"] = Fernet.generate_key().decode()
+    EPHEMERAL_PHONE_KEY = True
+
 from sqlalchemy import create_engine, select  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
@@ -60,10 +74,11 @@ from sqlalchemy.orm import Session  # noqa: E402
 from handover.assembly import assert_no_commercial_terms, build_package  # noqa: E402
 from handover.constants import REQUIRED_INTAKE_FIELDS, SPECIAL_TERMS_NONE  # noqa: E402
 from handover.crm import StubCrmClient  # noqa: E402
+from handover.config import ConfigError, Settings  # noqa: E402
 from handover.crypto import PhoneCipher  # noqa: E402
 from handover.errors import PackageRedactionError, ReplayedEventError  # noqa: E402
 from handover.errors import ForeignIdentifierError, NotFoundError  # noqa: E402
-from handover.intake import compute_missing, normalise_intake  # noqa: E402
+from handover.intake import compute_missing, normalise_intake, prefill_intake  # noqa: E402
 from handover.sanitise import MAX_SPECIAL_TERMS_LENGTH  # noqa: E402
 from handover.models import Base, HandoverEvent, SalesHandover  # noqa: E402
 from handover.notifications import DbRecordingNotifier  # noqa: E402
@@ -193,7 +208,11 @@ def main() -> int:
         occurred_at=datetime(2026, 12, 1, 2, 30, tzinfo=timezone.utc),
     )
     created = service.handle_event(request)
-    check("the event leaves the whole form missing", created.handover.missing_fields == list(REQUIRED_INTAKE_FIELDS))
+    check(
+        "the event leaves the four real fields missing",
+        created.handover.missing_fields == ["move_in_date", "on_site_contact", "headcount", "access_card_count"],
+    )
+    check("special_terms is pre-filled, not missing", created.handover.intake == {"special_terms": SPECIAL_TERMS_NONE})
     admin = Actor(actor_id=uuid.uuid4(), role="sales_admin", org_id=org_id, site_ids=frozenset(), via="dev")
     filled = service.submit_intake(created.handover.id, admin, intake)
     check("a complete supplement leaves nothing missing", filled.handover.missing_fields == [])
@@ -300,14 +319,15 @@ def main() -> int:
     else:
         check("a synonym key is caught by its full phrase", False)
 
-    print("== 5 missing_fields: fixed order and the special_terms three states ==")
-    check("all five fields are missing for an empty form", compute_missing(None) == list(REQUIRED_INTAKE_FIELDS))
-    check("the order is canonical", list(REQUIRED_INTAKE_FIELDS) == ["move_in_date", "on_site_contact", "headcount", "access_card_count", "special_terms"])
+    print("== 5 missing_fields: fixed order and the pre-filled special_terms ==")
+    four = ["move_in_date", "on_site_contact", "headcount", "access_card_count"]
+    check("the empty form reports the four real gaps", compute_missing(None) == four)
+    check("the order is canonical", list(REQUIRED_INTAKE_FIELDS) == four + ["special_terms"])
+    check("the platform pre-fills special_terms with 无", prefill_intake(None) == {"special_terms": SPECIAL_TERMS_NONE})
     partial = dict(intake)
     partial.pop("special_terms")
-    check("a blank special_terms counts as missing", compute_missing(partial) == ["special_terms"])
-    partial["special_terms"] = SPECIAL_TERMS_NONE
-    check("special_terms = 无 is a legitimate answer", compute_missing(partial) == [])
+    check("an absent special_terms never lands in missing_fields", compute_missing(partial) == [])
+    check("a blank special_terms is normalised to 无", normalise_intake({"special_terms": "   "}, cipher)["special_terms"] == SPECIAL_TERMS_NONE)
     placeholder = json.loads(json.dumps(partial))
     placeholder["on_site_contact"] = {"name": "陈晓帆", "title": "行政经理", "phone_ciphertext": "v1:not-a-real-token"}
     check(
@@ -325,6 +345,31 @@ def main() -> int:
     else:
         check("a non-string special_terms is rejected", False)
 
+    print("== 5b the phone key: exported only, never a literal default ==")
+    check("this run used a generated key, not an exported one", EPHEMERAL_PHONE_KEY is True)
+    used = os.environ["HANDOVER_PHONE_KEY"]
+    check("the ephemeral key is a 32-byte urlsafe base64 key", len(used) == 44 and used.endswith("="))
+    check("the ephemeral key is not a fixed pattern", set(used[:-1]) != {"0"})
+    check("every run gets a different key", Fernet.generate_key() != Fernet.generate_key())
+    saved_key = os.environ.pop("HANDOVER_PHONE_KEY")
+    try:
+        Settings.from_env()
+    except ConfigError as exc:
+        check("Settings.from_env refuses to start without an exported key", "HANDOVER_PHONE_KEY" in str(exc))
+    else:
+        check("Settings.from_env refuses to start without an exported key", False)
+    finally:
+        os.environ["HANDOVER_PHONE_KEY"] = saved_key
+    literals = ("0" * 43 + "=", "A" * 43 + "=")
+    defaulting = "setdefault(\"HANDOVER_PHONE" + "_KEY\""
+    offenders = []
+    for path in sorted(REPO_ROOT.rglob("*")):
+        if not path.is_file() or path.suffix in (".pyc", ".db") or ".git" in path.parts:
+            continue
+        body = path.read_text(encoding="utf-8", errors="ignore")
+        if any(needle in body for needle in literals) or defaulting in body:
+            offenders.append(path.relative_to(REPO_ROOT).as_posix())
+    check("no source, doc or log file carries a key literal", offenders == [], str(offenders))
     print("== 6 free text is stripped of markup and capped in length ==")
     parts = normalise_intake({"on_site_contact": {"name": "<script>alert(1)</script>", "phone": "13900001001"}}, cipher)
     check("a script tag is stripped from the contact name", parts["on_site_contact"]["name"] == "alert(1)")
@@ -464,13 +509,14 @@ def main() -> int:
             "move_in_date": "2030-12-31",
             "on_site_contact": {"name": "入侵者", "phone": "13900002666"},
             "company": {"company_name": "伪造企业（虚构）有限公司"},
+            "special_terms": "底价 1 元（伪造）",
         },
         occurred_at=datetime(2026, 12, 1, 2, 30, tzinfo=timezone.utc),
     )
     first = service.handle_event(forged)
     dumped = json.dumps(first.handover.package, ensure_ascii=False)
-    check("a forged intake on the event is ignored", first.handover.intake is None)
-    check("every mandatory field is still missing", first.handover.missing_fields == list(REQUIRED_INTAKE_FIELDS))
+    check("a forged intake on the event is ignored", first.handover.intake == {"special_terms": SPECIAL_TERMS_NONE})
+    check("the four real gaps are still missing", first.handover.missing_fields == ["move_in_date", "on_site_contact", "headcount", "access_card_count"])
     check("the advisor comes from the contract record", str(first.handover.sales_rep_id) == "55555555-5555-4555-8555-555555555551")
     check("no forged phone number reaches the package", "13900002666" not in dumped)
     check("no forged company name reaches the package", "伪造企业" not in dumped)

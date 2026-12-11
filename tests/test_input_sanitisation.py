@@ -106,11 +106,14 @@ def test_markup_inside_special_terms_is_stripped_not_stored(client):
     assert "<" not in stored and ">" not in stored
 
 
-def test_special_terms_made_only_of_markup_counts_as_missing(client):
+def test_special_terms_made_only_of_markup_falls_back_to_the_default(client):
     handover_id = create_handover(client, intake=intake_with(special_terms="<b></b>"))
 
     body = client.get(f"/api/v1/handovers/{handover_id}", headers=headers())
-    assert body.json()["missing_fields"] == ["special_terms"]
+    assert body.status_code == 200, body.text
+    # the markup is stripped, nothing is left to store, so 无 is stored instead
+    assert body.json()["missing_fields"] == []
+    assert body.json()["intake"]["special_terms"] == "无"
 
 
 def test_the_stripper_keeps_ordinary_text_untouched():

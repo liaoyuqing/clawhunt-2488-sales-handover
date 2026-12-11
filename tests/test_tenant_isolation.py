@@ -45,7 +45,6 @@ REQUIRED = [
     "on_site_contact",
     "headcount",
     "access_card_count",
-    "special_terms",
 ]
 
 
@@ -117,7 +116,8 @@ def test_business_fields_on_the_event_never_reach_the_package(client, session):
     body = fetch(client, handover_id)
     # the form starts empty, in the canonical order
     assert body["missing_fields"] == REQUIRED
-    assert body["intake"] is None
+    # nothing from the payload, only the platform default for special_terms
+    assert body["intake"] == {"special_terms": "无"}
     # the routing identifiers are the contract's, not the payload's
     assert body["lead_id"] == str(LEAD_A)
     assert body["site_id"] == str(SITE_A)
@@ -146,7 +146,6 @@ def test_business_fields_on_the_event_never_reach_the_package(client, session):
         "on_site_contact",
         "headcount",
         "access_card_count",
-        "special_terms",
     ]
     assert body["intake"]["move_in_date"] == "2027-01-05"
     assert "2030-12-31" not in json.dumps(body["intake"])

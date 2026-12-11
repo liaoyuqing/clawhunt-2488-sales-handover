@@ -25,7 +25,7 @@
 | `contract_summary` | object | 合同读模型白名单 | 见 §4，**不含底价与让利率** |
 | `visits` | object | 到访读模型 | 见 §5，取最近一次意向等级 |
 | `advisor_note` | object | 顾问备注读模型 | 见 §6，无备注时为 `null` |
-| `intake` | object | 补充表单 `POST /intake` | 见 §7，入驻必填项；签约事件到达时为空，`missing_fields` 列出全部五项 |
+| `intake` | object | 补充表单 `POST /intake` | 见 §7，入驻必填项；签约事件到达时只有平台默认的 `special_terms = "无"`，`missing_fields` 列出其余四项 |
 | `generated_at` | ISO8601 | 生成时刻 | 快照时间，作废后保持不变以保留审计线索 |
 | `source_warnings` | array | 装配过程 | 读模型缺口，如 `company_not_found`、`contract_not_found` |
 | `completeness` | object | 计算 | `{"missing_fields": [...], "intake_complete": bool}`，与表字段同源；`intake_complete` 只表示表单已齐，不代表交接完成 |
@@ -94,18 +94,19 @@
 | `on_site_contact` | object | `{"name", "title", "phone_ciphertext"}`；`name` 与手机号二者缺一不可 |
 | `headcount` | int ≥ 1 | 入驻人数 |
 | `access_card_count` | int ≥ 0 | 门禁卡数量 |
-| `special_terms` | string，≤ 500 字 | 特殊约定；**没有也必须填“无”**，空白视为缺失 |
+| `special_terms` | string，≤ 500 字 | 特殊约定；「无则填「无」」——缺席、空白或净化后为空都规范化为 `"无"`，**永不进入 `missing_fields`**；有真实约定则覆盖默认值 |
 
 自由文本（`on_site_contact.name` ≤ 64、`on_site_contact.title` ≤ 64、
 `special_terms` ≤ 500）在入库前统一净化：先做 HTML 实体解码，再剥掉尖括号
 标签与零宽/双向控制符，最后压缩空白；超限直接 422 并回传 `field` 与
 `max_length`。因此落库与下发的都是纯文本，前端按纯文本渲染即可，不必依赖
-转义。只由标签组成的值净化后为空，按“缺失”计入 `missing_fields`。
+转义。只由标签组成的值净化后为空，回落到默认值 `"无"`。
 
 规范化顺序固定为 `move_in_date → on_site_contact → headcount →
 access_card_count → special_terms`，同一输入永远得到同一 `missing_fields`
-顺序，便于前端逐项定位。补充表单是增量语义：只传要改的键，未传的键保留原值；
-传入空白值表示清空该项并重新计入缺失。
+顺序，便于前端逐项定位（`special_terms` 恒由平台预填，故不出现在该序列里）。
+补充表单是增量语义：只传要改的键，未传的键保留原值；传入空白值表示清空该项
+并重新计入缺失（`special_terms` 例外，清空即回到默认值 `"无"`）。
 
 ## 8. 与表字段的关系
 

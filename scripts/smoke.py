@@ -140,9 +140,10 @@ def main() -> int:
 
         detail = step("GET /api/v1/handovers/{id}", client.get(f"{BASE}/api/v1/handovers/{handover_id}", headers=ADMIN_HEADERS))
         # The form cannot be pre-filled from the event: the whole mandatory
-        # intake is still missing and the advisor is the one on the contract.
-        assert detail["intake"] is None
-        assert len(detail["missing_fields"]) == 5
+        # intake comes from the event; only the platform default for
+        # special_terms is present, and four real gaps remain.
+        assert detail["intake"] == {"special_terms": "无"}
+        assert len(detail["missing_fields"]) == 4
         assert detail["sales_rep_id"] == str(REP)
         rendered = json.dumps(detail, ensure_ascii=False)
         assert "13900002666" not in rendered and "2030-12-31" not in rendered

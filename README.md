@@ -37,9 +37,9 @@ handover/
   sanitise.py     自由文本净化（剥离标签、限长），入库前统一处理
 alembic/          初始迁移（三张表、约束与索引）
 fixtures/seed.json 虚构客户数据（企业/联系人/合同/到访/备注，owners 给出归属组织）
-tests/            102 条 pytest，逐条覆盖 4 条 AC 与安全/加密/净化/CRM/租户隔离分支
+tests/            106 条 pytest，逐条覆盖 4 条 AC 与安全/加密/净化/CRM/租户隔离分支
 docs/package-fields.md 资料包字段说明（交付物）
-scripts/offline_checks.py 自包含自检（SQLite 内存库，60 项断言）
+scripts/offline_checks.py 自包含自检（SQLite 内存库，68 项断言）
 docs/checks/      真实运行日志（迁移、pytest、HTTP 冒烟）
 ```
 
@@ -197,10 +197,11 @@ python scripts/offline_checks.py   # 只需 SQLAlchemy + cryptography；不需 P
 python -m pytest -q                # 全量：需要 PostgreSQL 16
 ```
 
-**离线自检**（`scripts/offline_checks.py`）只需 `SQLAlchemy` 与 `cryptography`（均在 `requirements.txt`），**不需要** PostgreSQL / Alembic / psycopg / uvicorn / 网络；不连任何数据库、不读任何环境变量：
+**离线自检**（`scripts/offline_checks.py`）只需 `SQLAlchemy` 与 `cryptography`（均在 `requirements.txt`），**不需要** PostgreSQL / Alembic / psycopg / uvicorn / 网络，也不连任何数据库。它唯一读取的环境变量是 `HANDOVER_PHONE_KEY`：没有导出时本次运行用 `Fernet.generate_key()` 临时生成一次性密钥（只存在内存、不落盘、每次不同），应用本身没有默认密钥。
+
 它用 `create_engine("sqlite://")` + `StaticPool` 从 ORM 元数据建表，再驱动
 **同一份** service / assembly / intake / crypto 代码，覆盖幂等、重放、认领与作废、
-脱敏口径、`missing_fields` 顺序与 `special_terms` 三态、手机号密文与日志脱敏。
+脱敏口径、`missing_fields` 顺序与 `special_terms` 预填「无」、手机号密文与日志脱敏。
 末行打印 `OFFLINE CHECKS OK (N checks)`，退出码 0。Alembic 迁移不受影响
 （该脚本从 `Base.metadata` 建表，不走迁移）。
 
@@ -213,7 +214,7 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-预期 `102 passed`。`tests/conftest.py` 用子进程跑 `alembic upgrade head` 建表，
+预期 `106 passed`。`tests/conftest.py` 用子进程跑 `alembic upgrade head` 建表，
 每个用例后 TRUNCATE 三张表，因此用例之间互不污染。
 
 `scripts/smoke.py` 对已启动的进程做真实 HTTP 冒烟（创建、重投、认领、列表、

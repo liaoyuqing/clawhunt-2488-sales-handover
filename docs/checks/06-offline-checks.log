@@ -6,7 +6,8 @@
   ok  the signature is persisted on the inbox row
   ok  a replayed signature is refused from the database
 == 3 state machine: claim once, then the contract is voided ==
-  ok  the event leaves the whole form missing
+  ok  the event leaves the four real fields missing
+  ok  special_terms is pre-filled, not missing
   ok  a complete supplement leaves nothing missing
   ok  the member manager claims it
   ok  a claimed handover is complete
@@ -23,14 +24,22 @@
   ok  an unlisted summary key is refused even with a numeric value
   ok  a full commercial phrase in free text is still refused
   ok  a synonym key is caught by its full phrase
-== 5 missing_fields: fixed order and the special_terms three states ==
-  ok  all five fields are missing for an empty form
+== 5 missing_fields: fixed order and the pre-filled special_terms ==
+  ok  the empty form reports the four real gaps
   ok  the order is canonical
-  ok  a blank special_terms counts as missing
-  ok  special_terms = 无 is a legitimate answer
+  ok  the platform pre-fills special_terms with 无
+  ok  an absent special_terms never lands in missing_fields
+  ok  a blank special_terms is normalised to 无
   ok  a placeholder ciphertext counts as a missing contact
   ok  the same placeholder is accepted only when no cipher is available
   ok  a non-string special_terms is rejected
+== 5b the phone key: exported only, never a literal default ==
+  ok  this run used a generated key, not an exported one
+  ok  the ephemeral key is a 32-byte urlsafe base64 key
+  ok  the ephemeral key is not a fixed pattern
+  ok  every run gets a different key
+  ok  Settings.from_env refuses to start without an exported key
+  ok  no source, doc or log file carries a key literal
 == 6 free text is stripped of markup and capped in length ==
   ok  a script tag is stripped from the contact name
   ok  no angle brackets survive
@@ -61,7 +70,7 @@
   ok  a legitimate company name survives
 == 11 the event is a trigger: identifiers only, tenant checked ==
   ok  a forged intake on the event is ignored
-  ok  every mandatory field is still missing
+  ok  the four real gaps are still missing
   ok  the advisor comes from the contract record
   ok  no forged phone number reaches the package
   ok  no forged company name reaches the package
@@ -71,4 +80,4 @@
   ok  the refused event wrote no inbox row
   ok  an unknown contract is a 404
 
-OFFLINE CHECKS OK (60 checks)
+OFFLINE CHECKS OK (68 checks)

@@ -48,7 +48,7 @@ from .errors import (
     PackageRedactionError,
     ReplayedEventError,
 )
-from .intake import compute_missing, normalise_intake
+from .intake import compute_missing, normalise_intake, prefill_intake
 from .models import HandoverEvent, SalesHandover
 from .notifications import Notifier
 from .ports import SourceDirectory
@@ -223,9 +223,11 @@ class HandoverService:
 
         ``routing`` was resolved from the contract record and tenant-checked
         before this call, so the payload is not read here at all. The move-in
-        form starts empty on purpose: the advisor fills it in through
-        ``POST /handovers/{id}/intake``, so an event producer cannot prefill
-        the package with a date or a phone number of its own choosing.
+        form starts from the platform defaults and nothing else (see
+        ``intake.prefill_intake``): the four real gaps are reported,
+        ``special_terms`` already reads 无, and the advisor fills the rest in
+        through ``POST /handovers/{id}/intake`` — so an event producer cannot
+        prefill the package with a date or a phone number of its own choosing.
         """
 
         org_id = request.org_id
@@ -234,7 +236,8 @@ class HandoverService:
         site_id = routing.site_id
         sales_rep_id = routing.sales_rep_id
 
-        intake: dict[str, Any] | None = None
+        # Only the default-filled form: nothing here came from the event payload.
+        intake: dict[str, Any] = prefill_intake()
         missing = compute_missing(intake, self.cipher)
 
         signed_at = request.occurred_at or utcnow()

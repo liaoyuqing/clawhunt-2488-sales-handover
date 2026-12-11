@@ -11,12 +11,14 @@ from helpers import (
     headers,
 )
 
+# The four fields that are a real gap when blank. ``special_terms`` is
+# mandatory too, but the platform pre-fills it with 「无」 (see the module under
+# test), so it is never reported here.
 REQUIRED = [
     "move_in_date",
     "on_site_contact",
     "headcount",
     "access_card_count",
-    "special_terms",
 ]
 
 
@@ -26,15 +28,16 @@ def fetch(client, handover_id):
     return response.json()
 
 
-def test_a_signed_event_leaves_every_required_field_missing(client):
+def test_a_signed_event_leaves_the_four_real_gaps(client):
     handover_id = create_handover(client)
     body = fetch(client, handover_id)
 
     assert body["missing_fields"] == REQUIRED
     assert body["is_complete"] is False
     assert body["status"] == "pending_claim"
-    # The event named the contract only, so the form starts empty.
-    assert body["intake"] is None
+    # The event named the contract only: the form carries the platform default
+    # for special_terms and nothing else.
+    assert body["intake"] == {"special_terms": "无"}
 
 
 def test_only_the_move_in_date_can_be_missing(client):
@@ -151,19 +154,22 @@ def test_unknown_intake_key_is_rejected(client):
     assert "parking_spots" in str(response.json())
 
 
-def test_special_terms_has_exactly_three_states(client):
-    """blank = missing, non-string = 422, "无" = a real answer."""
+def test_special_terms_is_pre_filled_with_none(client):
+    """「特殊约定（无则填「无」）」: blank is filled in, a real value replaces it."""
 
-    # 1) blank counts as missing (a distinct contract per case: one handover
-    #    per contract, so reusing CONTRACT_A would be absorbed as a duplicate)
+    # 1) absent, empty or blank all become 无 — and never a missing field.
+    #    A distinct contract per case: one handover per contract, so reusing
+    #    CONTRACT_A would be absorbed as a duplicate.
     for blank in ("", "   ", None):
         intake = dict(COMPLETE_INTAKE)
         intake["special_terms"] = blank
         handover_id = create_handover(client, intake=intake, contract_id=uuid.uuid4())
         body = fetch(client, handover_id)
-        assert body["missing_fields"] == ["special_terms"], blank
+        assert "special_terms" not in body["missing_fields"], blank
+        assert body["intake"]["special_terms"] == "无", blank
+        assert body["package"]["intake"]["special_terms"] == "无", blank
 
-    # 2) a non-string is refused at the door
+    # 2) a non-string is still refused at the door
     handover_id = create_handover(client)
     refused = client.post(
         f"/api/v1/handovers/{handover_id}/intake",
@@ -174,18 +180,18 @@ def test_special_terms_has_exactly_three_states(client):
     assert refused.status_code == 422, refused.text
     assert "special_terms" in refused.text
 
-    # 3) "无" is a legitimate answer and clears the gap
+    # 3) a real agreement replaces the default, in the stored form and package
     accepted = client.post(
         f"/api/v1/handovers/{handover_id}/intake",
-        json={"special_terms": "无"},
+        json={"special_terms": "免租期 30 天"},
         headers=headers(),
     )
     assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["intake"]["special_terms"] == "免租期 30 天"
     assert "special_terms" not in accepted.json()["missing_fields"]
-    assert accepted.json()["intake"]["special_terms"] == "无"
 
 
-def test_special_terms_is_checked_in_the_canonical_position(client):
+def test_the_created_package_carries_the_pre_filled_default(client):
     intake = {
         "move_in_date": "2027-01-05",
         "on_site_contact": {"name": "陈晓帆", "title": "行政经理", "phone": "13900001001"},
@@ -193,7 +199,11 @@ def test_special_terms_is_checked_in_the_canonical_position(client):
         "access_card_count": 30,
     }
     handover_id = create_handover(client, intake=intake, contract_id=uuid.uuid4())
-    assert fetch(client, handover_id)["missing_fields"] == ["special_terms"]
+    body = fetch(client, handover_id)
+    assert body["missing_fields"] == []
+    assert body["intake"]["special_terms"] == "无"
+    assert body["package"]["intake"]["special_terms"] == "无"
+    assert body["package"]["completeness"]["intake_complete"] is True
 
 
 def test_a_placeholder_phone_is_reported_as_missing(client, session):

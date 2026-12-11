@@ -6,6 +6,7 @@ from datetime import date
 from typing import Any
 
 from .constants import (
+    PREFILLED_INTAKE_FIELDS,
     REQUIRED_INTAKE_FIELDS,
     SPECIAL_TERMS_NONE,
 )
@@ -61,11 +62,19 @@ def _phone_is_usable(
 def compute_missing(
     intake: dict[str, Any] | None, cipher: PhoneCipher | None = None
 ) -> list[str]:
-    """Return the mandatory fields that are still blank, in canonical order."""
+    """Return the mandatory fields that are still blank, in canonical order.
+
+    ``special_terms`` is absent from the result by design: the requirement says
+    「特殊约定（无则填「无」）」, so the platform pre-fills ``无`` itself (see
+    ``prefill_intake``) instead of asking the advisor to type it. The other four
+    fields are real gaps and are reported here.
+    """
 
     stored = intake or {}
     missing: list[str] = []
     for name in REQUIRED_INTAKE_FIELDS:
+        if name in PREFILLED_INTAKE_FIELDS:
+            continue
         value = stored.get(name)
         if name == "on_site_contact":
             if not isinstance(value, dict):
@@ -78,6 +87,22 @@ def compute_missing(
         if _is_blank(value):
             missing.append(name)
     return missing
+
+
+def prefill_intake(stored: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return the form with the platform defaults already filled in.
+
+    ``special_terms`` is mandatory but carries a default: the requirement is
+    「特殊约定（无则填「无」）」, and 「无」 is a real answer, so a blank or absent
+    value becomes ``无`` here — at creation and on every supplement — and only
+    a real agreement replaces it. Nothing else is filled in: the other four
+    fields stay empty until the advisor supplies them.
+    """
+
+    prefilled = dict(stored or {})
+    if _is_blank(prefilled.get("special_terms")):
+        prefilled["special_terms"] = SPECIAL_TERMS_NONE
+    return prefilled
 
 
 def _require_int(name: str, value: Any, *, minimum: int) -> int:
@@ -153,7 +178,8 @@ def normalise_intake(
     """
 
     if submitted is None:
-        return dict(previous or {})
+        # Nothing to validate: the stored form (or the platform default) stands.
+        return prefill_intake(previous)
     if not isinstance(submitted, dict):
         raise IntakeValidationError("intake must be an object", field="intake")
     unknown = set(submitted) - _ALLOWED_KEYS
@@ -219,14 +245,13 @@ def normalise_intake(
             cleaned = clean_text(
                 terms, field="special_terms", max_length=MAX_SPECIAL_TERMS_LENGTH
             )
-            # A value made only of markup cleans down to nothing, so it counts as
-            # blank and lands in missing_fields instead of being stored empty.
+            # A value made only of markup cleans down to nothing, so it falls
+            # back to the default 无 instead of being stored empty.
             if cleaned:
                 stored["special_terms"] = cleaned
             else:
                 stored.pop("special_terms", None)
 
-    # "无" is a real answer, so it must never be treated as blank by storage.
-    if stored.get("special_terms") == SPECIAL_TERMS_NONE:
-        stored["special_terms"] = SPECIAL_TERMS_NONE
-    return stored
+    # 无 is a real answer, so an absent or blank field is stored as that marker
+    # rather than left empty: it is never reported as a gap afterwards.
+    return prefill_intake(stored)

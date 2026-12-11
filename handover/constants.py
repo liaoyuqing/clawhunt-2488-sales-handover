@@ -57,8 +57,14 @@ INTAKE_FIELD_LABELS: Final[dict[str, str]] = {
     "special_terms": "特殊约定",
 }
 
-# "无" is a legitimate answer for special terms, an empty value is not.
+# 「特殊约定（无则填「无」）」: the field is mandatory, but it carries a default.
+# A blank or absent value is replaced by this marker at intake normalisation
+# (see ``intake.prefill_intake``), so it can never be reported as a gap.
 SPECIAL_TERMS_NONE: Final = "无"
+
+# The mandatory fields that the platform fills in itself. Everything else in
+# REQUIRED_INTAKE_FIELDS is a real gap when blank and goes into missing_fields.
+PREFILLED_INTAKE_FIELDS: Final = ("special_terms",)
 
 PAYMENT_CYCLES: Final = ("monthly", "quarterly", "semiannual", "annual")
 
