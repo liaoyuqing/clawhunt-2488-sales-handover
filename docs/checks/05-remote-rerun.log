@@ -1,10 +1,13 @@
-== tree verification of HEAD e3a4bea1ab959274ac706c9ca0092349f3974dc4 ==
-$ git archive --format=tar HEAD
-files in the committed tree: 59
-required files present: handover/sanitise.py=True, handover/upsert.py=True, handover/security.py=True, handover/service.py=True, docs/package-fields.md=True, scripts/offline_checks.py=True, docker-compose.yml=True, alembic/versions/20261211_0003_event_payload_digest.py=True
-security.py has hmac.compare_digest: True
-security.py enforces the time window: True
-sanitise.py strips tags: True
-offline checks from the archive: OFFLINE CHECKS OK (57 checks)
-offline checks exit=0
-TREE OK
+== anonymous codeload: https://github.com/liaoyuqing/clawhunt-2488-sales-handover ==
+GET https://codeload.github.com/liaoyuqing/clawhunt-2488-sales-handover/tar.gz/refs/heads/main status=200
+tarball bytes=73118
+files=59
+tracked=59 missing=0 differing=0
+tree matches local HEAD: True
+== pytest from the downloaded tree ==
+last line: 102 passed in 87.62s (0:01:27)
+pytest exit=0
+== offline checks from the downloaded tree ==
+last line: OFFLINE CHECKS OK (60 checks)
+offline exit=0
+REMOTE VERIFY OK
