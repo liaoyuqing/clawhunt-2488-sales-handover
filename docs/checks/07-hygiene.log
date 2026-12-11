@@ -1,4 +1,4 @@
-== hygiene scan of 59 tracked files ==
+== hygiene scan of 60 tracked files ==
 findings: 0
 
 .env.example declares 9 variables; credential variables empty: True
