@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from typing import Any
@@ -56,20 +57,30 @@ class OrgScopedMixin:
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+def _identifier_in(values: tuple[str, ...]) -> str:
+    """Render an ``IN`` list from code constants, refusing anything else.
+
+    The status names are compiled into the schema, never taken from input, and
+    each one is checked against ``[a-z_]+`` before it is quoted. The generated
+    DDL therefore cannot carry a quote, a space or a statement, whatever future
+    edits do to the constant tuples.
+    """
+
+    for value in values:
+        if re.fullmatch(r"[a-z_]+", value) is None:
+            raise ValueError(f"not a status identifier: {value!r}")
+    return " IN (" + ", ".join(f"'{value}'" for value in values) + ")"
+
+
 class SalesHandover(OrgScopedMixin, Base):
     """One row per signed contract; ``contract_id`` is unique."""
 
     __tablename__ = "sales_handovers"
     __table_args__ = (
         UniqueConstraint("contract_id", name="uq_sales_handovers_contract_id"),
+        CheckConstraint("status" + _identifier_in(ALL_STATUSES), name="ck_sales_handovers_status"),
         CheckConstraint(
-            "status IN (" + ", ".join(f"'{s}'" for s in ALL_STATUSES) + ")",
-            name="ck_sales_handovers_status",
-        ),
-        CheckConstraint(
-            "crm_sync_status IN ("
-            + ", ".join(f"'{s}'" for s in ALL_CRM_STATUSES)
-            + ")",
+            "crm_sync_status" + _identifier_in(ALL_CRM_STATUSES),
             name="ck_sales_handovers_crm_sync_status",
         ),
         CheckConstraint(
